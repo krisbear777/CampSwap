@@ -1,6 +1,6 @@
-#include "src/appbackend.h"
-#include "src/database.h"
-#include "src/marketserver.h"
+#include "appbackend.h"
+#include "database.h"
+#include "marketserver.h"
 
 #include <QCoreApplication>
 #include <QGuiApplication>

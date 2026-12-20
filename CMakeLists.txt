@@ -8,49 +8,53 @@ set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Quick QuickControls2 QuickDialogs2 Sql Gui Network HttpServer)
 
-qt_standard_project_setup(REQUIRES 6.5)
+qt_standard_project_setup(REQUIRES 6.5 SUPPORTS_UP_TO 6.8)
 
 qt_add_executable(appCampSwap
     WIN32
     main.cpp
-    src/models.h
-    src/utils.h
-    src/utils.cpp
-    src/database.h
-    src/database.cpp
-    src/authmanager.h
-    src/authmanager.cpp
-    src/productmanager.h
-    src/productmanager.cpp
-    src/ordermanager.h
-    src/ordermanager.cpp
-    src/adminmanager.h
+
+    include/adminmanager.h
+    include/appbackend.h
+    include/authmanager.h
+    include/database.h
+    include/marketserver.h
+    include/models.h
+    include/ordermanager.h
+    include/productmanager.h
+    include/utils.h
+
     src/adminmanager.cpp
-    src/appbackend.h
     src/appbackend.cpp
-    src/marketserver.h
+    src/authmanager.cpp
+    src/database.cpp
     src/marketserver.cpp
+    src/ordermanager.cpp
+    src/productmanager.cpp
+    src/utils.cpp
 )
 
 qt_add_qml_module(appCampSwap
     URI CampSwap
     VERSION 1.0
     QML_FILES
-        Main.qml
-        Toast.qml
-        LoginPage.qml
-        MainPage.qml
-        HomePage.qml
-        ProductCard.qml
-        ProductDetailDialog.qml
-        PublishPage.qml
-        MyProductsPage.qml
-        OrdersPage.qml
-        ProfilePage.qml
-        AdminPage.qml
+        qml/Main.qml
+
+        qml/pages/AdminPage.qml
+        qml/pages/HomePage.qml
+        qml/pages/LoginPage.qml
+        qml/pages/MainPage.qml
+        qml/pages/MyProductsPage.qml
+        qml/pages/OrdersPage.qml
+        qml/pages/ProfilePage.qml
+        qml/pages/PublishPage.qml
+
+        qml/components/ProductCard.qml
+        qml/components/ProductDetailDialog.qml
+        qml/components/Toast.qml
 )
 
-target_include_directories(appCampSwap PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(appCampSwap PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 target_link_libraries(appCampSwap
     PRIVATE
