@@ -1,0 +1,1152 @@
+#include "appbackend.h"
+#include "utils.h"
+
+#include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocale>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QTimer>
+#include <QUrl>
+#include <QVariant>
+
+AppBackend::AppBackend(QObject *parent)
+    : QObject(parent)
+{
+}
+
+bool AppBackend::loggedIn() const
+{
+    return !m_currentUserId.isEmpty();
+}
+
+QVariantMap AppBackend::currentUser() const
+{
+    return m_currentUser;
+}
+
+bool AppBackend::isAdmin() const
+{
+    return m_currentUser.value(QStringLiteral("isAdmin")).toBool();
+}
+
+QVariantList AppBackend::homeProducts() const
+{
+    return m_homeProducts;
+}
+
+int AppBackend::homeTotal() const
+{
+    return m_homeTotal;
+}
+
+int AppBackend::homePage() const
+{
+    return m_homePage;
+}
+
+int AppBackend::homePageCount() const
+{
+    return m_homePageCount;
+}
+
+QVariantList AppBackend::myProducts() const
+{
+    return m_myProducts;
+}
+
+QVariantList AppBackend::myOrders() const
+{
+    return m_myOrders;
+}
+
+QVariantList AppBackend::pendingProducts() const
+{
+    return m_pendingProducts;
+}
+
+QVariantList AppBackend::allUsers() const
+{
+    return m_allUsers;
+}
+
+QVariantMap AppBackend::stats() const
+{
+    return m_stats;
+}
+
+QStringList AppBackend::categories() const
+{
+    return Utils::categories();
+}
+
+QStringList AppBackend::sortOptions() const
+{
+    return Utils::sortOptions();
+}
+
+bool AppBackend::remoteMode() const
+{
+    return m_remoteMode;
+}
+
+QString AppBackend::serverAddress() const
+{
+    return m_serverAddress;
+}
+
+void AppBackend::setRemoteServer(const QString &serverAddress)
+{
+    QString address = serverAddress.trimmed();
+    if (address.isEmpty())
+        return;
+    if (!address.contains(QStringLiteral("://")))
+        address.prepend(QStringLiteral("http://"));
+
+    QUrl url(address);
+    if (url.port() < 0)
+        url.setPort(8080);
+
+    m_serverAddress = QStringLiteral("%1://%2:%3")
+                          .arg(url.scheme().isEmpty() ? QStringLiteral("http")
+                                                      : url.scheme(),
+                               url.host(),
+                               QString::number(url.port()));
+    m_remoteMode = true;
+    emit remoteModeChanged();
+}
+
+bool AppBackend::login(const QString &studentId, const QString &password)
+{
+    if (m_remoteMode) {
+        bool ok = false;
+        QString messageText;
+        const QVariantMap response =
+            rpcCall(QStringLiteral("login"),
+                    {{QStringLiteral("studentId"), studentId},
+                     {QStringLiteral("password"), password}},
+                    &ok,
+                    &messageText);
+        if (!ok) {
+            emit message(false,
+                         messageText.isEmpty() ? QStringLiteral("登录失败")
+                                               : messageText);
+            return false;
+        }
+
+        m_token = response.value(QStringLiteral("token")).toString();
+        m_currentUser = response.value(QStringLiteral("user")).toMap();
+        m_currentUserId =
+            m_currentUser.value(QStringLiteral("studentId")).toString();
+        m_homeKeyword.clear();
+        m_homeCategory.clear();
+        m_homeSort = 0;
+        m_homePage = 1;
+        m_adminKeyword.clear();
+
+        reloadHome();
+        reloadMyProducts();
+        reloadMyOrders();
+        reloadAdmin();
+        reloadStats();
+
+        emit userChanged();
+        emit sessionChanged();
+        if (isAdmin())
+            emit message(true, QStringLiteral("欢迎您，管理员"));
+        else
+            emit message(true,
+                         QStringLiteral("登录成功，欢迎 %1")
+                             .arg(m_currentUser.value(QStringLiteral("name")).toString()));
+        return true;
+    }
+
+    const AuthManager::Result result = m_auth.login(studentId, password);
+    if (!result.ok) {
+        emit message(false, result.message);
+        return false;
+    }
+
+    m_currentUserId = result.user.value(QStringLiteral("studentId")).toString();
+    m_currentUser = result.user;
+    m_homeKeyword.clear();
+    m_homeCategory.clear();
+    m_homeSort = 0;
+    m_homePage = 1;
+    m_adminKeyword.clear();
+
+    reloadHome();
+    reloadMyProducts();
+    reloadMyOrders();
+    reloadAdmin();
+    reloadStats();
+
+    emit userChanged();
+    emit sessionChanged();
+    if (isAdmin())
+        emit message(true, QStringLiteral("欢迎您，管理员"));
+    else
+        emit message(true,
+                     QStringLiteral("登录成功，欢迎 %1")
+                         .arg(result.user.value(QStringLiteral("name")).toString()));
+    return true;
+}
+
+bool AppBackend::registerUser(const QString &studentId,
+                              const QString &name,
+                              const QString &password,
+                              const QString &confirmPassword,
+                              const QString &contact)
+{
+    if (m_remoteMode) {
+        bool ok = false;
+        QString messageText;
+        rpcCall(QStringLiteral("register"),
+                {{QStringLiteral("studentId"), studentId},
+                 {QStringLiteral("name"), name},
+                 {QStringLiteral("password"), password},
+                 {QStringLiteral("confirmPassword"), confirmPassword},
+                 {QStringLiteral("contact"), contact}},
+                &ok,
+                &messageText);
+        emit message(ok, messageText);
+        return ok;
+    }
+
+    const AuthManager::Result result =
+        m_auth.registerUser(studentId, name, password, confirmPassword, contact);
+    emit message(result.ok, result.message);
+    return result.ok;
+}
+
+void AppBackend::logout()
+{
+    if (m_remoteMode && !m_token.isEmpty()) {
+        bool ok = false;
+        QString messageText;
+        rpcCall(QStringLiteral("logout"), {}, &ok, &messageText, nullptr, 3000);
+    }
+    m_token.clear();
+    clearSession();
+}
+
+void AppBackend::clearSession()
+{
+    m_currentUserId.clear();
+    m_currentUser.clear();
+    m_homeProducts.clear();
+    m_homeTotal = 0;
+    m_homePage = 1;
+    m_homePageCount = 1;
+    m_homeKeyword.clear();
+    m_homeCategory.clear();
+    m_homeSort = 0;
+    m_myProducts.clear();
+    m_myOrders.clear();
+    m_pendingProducts.clear();
+    m_allUsers.clear();
+    m_stats.clear();
+    m_adminKeyword.clear();
+
+    emit homeProductsChanged();
+    emit myProductsChanged();
+    emit myOrdersChanged();
+    emit adminDataChanged();
+    emit statsChanged();
+    emit userChanged();
+    emit sessionChanged();
+}
+
+void AppBackend::searchHome(const QString &keyword, int categoryIndex, int sortIndex, int page)
+{
+    m_homeKeyword = keyword.trimmed();
+    if (categoryIndex > 0 && categoryIndex <= Utils::categories().size())
+        m_homeCategory = Utils::categories().at(categoryIndex - 1);
+    else
+        m_homeCategory.clear();
+    m_homeSort = qBound(0, sortIndex, 2);
+    m_homePage = qMax(1, page);
+    reloadHome();
+}
+
+void AppBackend::refreshHome()
+{
+    reloadHome();
+}
+
+QVariantMap AppBackend::productDetail(int productId)
+{
+    if (m_remoteMode) {
+        bool ok = false;
+        QString messageText;
+        bool authExpired = false;
+        const QVariantMap response =
+            rpcCall(QStringLiteral("productDetail"),
+                    {{QStringLiteral("id"), productId}},
+                    &ok,
+                    &messageText,
+                    &authExpired);
+        if (!ok) {
+            if (authExpired) {
+                m_token.clear();
+                clearSession();
+            }
+            emit message(false,
+                         messageText.isEmpty() ? QStringLiteral("商品不存在")
+                                               : messageText);
+            return {};
+        }
+        QVariantMap product =
+            response.value(QStringLiteral("product")).toMap();
+        resolveRemoteImage(product);
+        return product;
+    }
+    return m_products.detail(productId);
+}
+
+bool AppBackend::publishProduct(const QString &title,
+                                const QString &priceText,
+                                const QString &category,
+                                const QString &description,
+                                const QString &imagePath)
+{
+    if (m_remoteMode) {
+        QVariantMap params{{QStringLiteral("title"), title},
+                           {QStringLiteral("priceText"), priceText},
+                           {QStringLiteral("category"), category},
+                           {QStringLiteral("description"), description}};
+        QString error;
+        if (!appendImagePayload(params, imagePath, &error)) {
+            emit message(false, error);
+            return false;
+        }
+        return remoteMutation(QStringLiteral("publishProduct"), params);
+    }
+
+    QString error;
+    if (!requireStudent(&error)) {
+        emit message(false, error);
+        return false;
+    }
+    if (m_currentUser.value(QStringLiteral("contact")).toString().trimmed().isEmpty()) {
+        emit message(false, QStringLiteral("请先在个人中心填写联系方式"));
+        return false;
+    }
+
+    double price = 0.0;
+    if (!parsePrice(priceText, &price, &error)) {
+        emit message(false, error);
+        return false;
+    }
+
+    if (!m_products.addProduct(m_currentUserId,
+                               title,
+                               price,
+                               category,
+                               description,
+                               imagePath,
+                               &error)) {
+        emit message(false, error);
+        return false;
+    }
+
+    notifyProductMutation();
+    emit message(true, QStringLiteral("商品已提交审核，通过后将在首页展示"));
+    return true;
+}
+
+bool AppBackend::updateProduct(int productId,
+                               const QString &title,
+                               const QString &priceText,
+                               const QString &category,
+                               const QString &description,
+                               const QString &imagePath)
+{
+    if (m_remoteMode) {
+        QVariantMap params{{QStringLiteral("id"), productId},
+                           {QStringLiteral("title"), title},
+                           {QStringLiteral("priceText"), priceText},
+                           {QStringLiteral("category"), category},
+                           {QStringLiteral("description"), description}};
+        QString error;
+        if (!appendImagePayload(params, imagePath, &error)) {
+            emit message(false, error);
+            return false;
+        }
+        return remoteMutation(QStringLiteral("updateProduct"), params);
+    }
+
+    QString error;
+    if (!requireStudent(&error)) {
+        emit message(false, error);
+        return false;
+    }
+
+    double price = 0.0;
+    if (!parsePrice(priceText, &price, &error)) {
+        emit message(false, error);
+        return false;
+    }
+
+    if (!m_products.updateProduct(productId,
+                                  m_currentUserId,
+                                  title,
+                                  price,
+                                  category,
+                                  description,
+                                  imagePath,
+                                  &error)) {
+        emit message(false, error);
+        return false;
+    }
+
+    notifyProductMutation();
+    emit message(true, QStringLiteral("商品已修改并重新提交审核"));
+    return true;
+}
+
+bool AppBackend::deleteProduct(int productId)
+{
+    if (m_remoteMode)
+        return remoteMutation(QStringLiteral("deleteProduct"),
+                              {{QStringLiteral("id"), productId}});
+
+    QString error;
+    if (!requireStudent(&error)) {
+        emit message(false, error);
+        return false;
+    }
+    if (!m_products.deleteProduct(productId, m_currentUserId, &error)) {
+        emit message(false, error);
+        return false;
+    }
+    notifyProductMutation();
+    emit message(true, QStringLiteral("商品已删除"));
+    return true;
+}
+
+bool AppBackend::setProductOffline(int productId)
+{
+    if (m_remoteMode)
+        return remoteMutation(QStringLiteral("offlineProduct"),
+                              {{QStringLiteral("id"), productId}});
+
+    QString error;
+    if (!requireStudent(&error)) {
+        emit message(false, error);
+        return false;
+    }
+    if (!m_products.setOffline(productId, m_currentUserId, &error)) {
+        emit message(false, error);
+        return false;
+    }
+    notifyProductMutation();
+    emit message(true, QStringLiteral("商品已下架"));
+    return true;
+}
+
+bool AppBackend::resubmitProduct(int productId)
+{
+    if (m_remoteMode)
+        return remoteMutation(QStringLiteral("resubmitProduct"),
+                              {{QStringLiteral("id"), productId}});
+
+    QString error;
+    if (!requireStudent(&error)) {
+        emit message(false, error);
+        return false;
+    }
+    if (!m_products.resubmitProduct(productId, m_currentUserId, &error)) {
+        emit message(false, error);
+        return false;
+    }
+    notifyProductMutation();
+    emit message(true, QStringLiteral("商品已重新提交审核"));
+    return true;
+}
+
+void AppBackend::refreshMyProducts()
+{
+    reloadMyProducts();
+}
+
+bool AppBackend::createOrder(int productId)
+{
+    if (m_remoteMode)
+        return remoteMutation(QStringLiteral("createOrder"),
+                              {{QStringLiteral("productId"), productId}});
+
+    QString error;
+    if (!requireStudent(&error)) {
+        emit message(false, error);
+        return false;
+    }
+    if (!m_orders.createOrder(productId, m_currentUserId, &error)) {
+        emit message(false, error);
+        return false;
+    }
+    notifyProductMutation();
+    emit message(true, QStringLiteral("预订单已生成，请通过联系方式与卖家当面交易"));
+    return true;
+}
+
+void AppBackend::refreshMyOrders()
+{
+    reloadMyOrders();
+}
+
+bool AppBackend::completeOrder(int orderId)
+{
+    if (m_remoteMode)
+        return remoteMutation(QStringLiteral("completeOrder"),
+                              {{QStringLiteral("orderId"), orderId}});
+
+    QString error;
+    if (!requireStudent(&error)) {
+        emit message(false, error);
+        return false;
+    }
+    if (!m_orders.completeOrder(orderId, m_currentUserId, &error)) {
+        emit message(false, error);
+        return false;
+    }
+    notifyProductMutation();
+    emit message(true, QStringLiteral("交易已完成，商品状态已更新为已售出"));
+    return true;
+}
+
+bool AppBackend::cancelOrder(int orderId)
+{
+    if (m_remoteMode)
+        return remoteMutation(QStringLiteral("cancelOrder"),
+                              {{QStringLiteral("orderId"), orderId}});
+
+    QString error;
+    if (!requireStudent(&error)) {
+        emit message(false, error);
+        return false;
+    }
+    if (!m_orders.cancelOrder(orderId, m_currentUserId, &error)) {
+        emit message(false, error);
+        return false;
+    }
+    notifyProductMutation();
+    emit message(true, QStringLiteral("订单已取消，商品恢复在售"));
+    return true;
+}
+
+void AppBackend::refreshAdmin()
+{
+    if (!isAdmin())
+        return;
+    reloadAdmin();
+    reloadStats();
+}
+
+void AppBackend::searchAdminUsers(const QString &keyword)
+{
+    if (!isAdmin())
+        return;
+    m_adminKeyword = keyword.trimmed();
+    reloadAdmin();
+}
+
+bool AppBackend::approveProduct(int productId)
+{
+    if (m_remoteMode)
+        return remoteMutation(QStringLiteral("approveProduct"),
+                              {{QStringLiteral("id"), productId}});
+
+    QString error;
+    if (!requireAdmin(&error)) {
+        emit message(false, error);
+        return false;
+    }
+    if (!m_products.approveProduct(productId, &error)) {
+        emit message(false, error);
+        return false;
+    }
+    notifyProductMutation();
+    emit message(true, QStringLiteral("商品审核通过，已上架展示"));
+    return true;
+}
+
+bool AppBackend::rejectProduct(int productId, const QString &reason)
+{
+    if (m_remoteMode)
+        return remoteMutation(QStringLiteral("rejectProduct"),
+                              {{QStringLiteral("id"), productId},
+                               {QStringLiteral("reason"), reason}});
+
+    QString error;
+    if (!requireAdmin(&error)) {
+        emit message(false, error);
+        return false;
+    }
+    if (!m_products.rejectProduct(productId, reason, &error)) {
+        emit message(false, error);
+        return false;
+    }
+    notifyProductMutation();
+    emit message(true, QStringLiteral("商品已驳回，卖家可查看驳回理由"));
+    return true;
+}
+
+bool AppBackend::setUserBanned(const QString &studentId, bool banned)
+{
+    if (m_remoteMode)
+        return remoteMutation(QStringLiteral("banUser"),
+                              {{QStringLiteral("studentId"), studentId},
+                               {QStringLiteral("banned"), banned}});
+
+    QString error;
+    if (!requireAdmin(&error)) {
+        emit message(false, error);
+        return false;
+    }
+    if (studentId == m_currentUserId) {
+        emit message(false, QStringLiteral("不能封禁当前登录账号"));
+        return false;
+    }
+    if (!m_admin.setUserBanned(studentId, banned, &error)) {
+        emit message(false, error);
+        return false;
+    }
+    notifyProductMutation();
+    emit message(true,
+                 banned ? QStringLiteral("账号已封禁，其在售商品已全部下架")
+                        : QStringLiteral("账号已解除封禁"));
+    return true;
+}
+
+void AppBackend::refreshStats()
+{
+    reloadStats();
+}
+
+bool AppBackend::updateProfile(const QString &name, const QString &contact)
+{
+    if (m_remoteMode) {
+        bool ok = false;
+        QString messageText;
+        bool authExpired = false;
+        const QVariantMap response =
+            rpcCall(QStringLiteral("updateProfile"),
+                    {{QStringLiteral("name"), name},
+                     {QStringLiteral("contact"), contact}},
+                    &ok,
+                    &messageText,
+                    &authExpired);
+        if (!ok) {
+            if (authExpired) {
+                m_token.clear();
+                clearSession();
+            }
+            emit message(false,
+                         messageText.isEmpty() ? QStringLiteral("保存失败")
+                                               : messageText);
+            return false;
+        }
+        m_currentUser = response.value(QStringLiteral("user")).toMap();
+        emit userChanged();
+        notifyProductMutation();
+        emit message(true, messageText.isEmpty() ? QStringLiteral("个人信息已保存")
+                                                 : messageText);
+        return true;
+    }
+
+    QString error;
+    if (!requireLogin(&error)) {
+        emit message(false, error);
+        return false;
+    }
+    if (!m_auth.updateProfile(m_currentUserId, name, contact, &error)) {
+        emit message(false, error);
+        return false;
+    }
+    refreshCurrentUser();
+    reloadHome();
+    reloadMyProducts();
+    reloadMyOrders();
+    reloadAdmin();
+    reloadStats();
+    emit message(true, QStringLiteral("个人信息已保存"));
+    return true;
+}
+
+bool AppBackend::changePassword(const QString &oldPassword,
+                                const QString &newPassword,
+                                const QString &confirmPassword)
+{
+    if (m_remoteMode) {
+        bool ok = false;
+        QString messageText;
+        bool authExpired = false;
+        rpcCall(QStringLiteral("changePassword"),
+                {{QStringLiteral("oldPassword"), oldPassword},
+                 {QStringLiteral("newPassword"), newPassword},
+                 {QStringLiteral("confirmPassword"), confirmPassword}},
+                &ok,
+                &messageText,
+                &authExpired);
+        if (!ok && authExpired) {
+            m_token.clear();
+            clearSession();
+        }
+        emit message(ok,
+                     messageText.isEmpty()
+                         ? (ok ? QStringLiteral("密码修改成功")
+                               : QStringLiteral("修改密码失败"))
+                         : messageText);
+        return ok;
+    }
+
+    QString error;
+    if (!requireLogin(&error)) {
+        emit message(false, error);
+        return false;
+    }
+    if (!m_auth.changePassword(m_currentUserId,
+                               oldPassword,
+                               newPassword,
+                               confirmPassword,
+                               &error)) {
+        emit message(false, error);
+        return false;
+    }
+    emit message(true, QStringLiteral("密码修改成功"));
+    return true;
+}
+
+QVariantMap AppBackend::rpcCall(const QString &action,
+                                   const QVariantMap &params,
+                                   bool *ok,
+                                   QString *message,
+                                   bool *authExpired,
+                                   int timeoutMs)
+{
+    if (ok)
+        *ok = false;
+    if (authExpired)
+        *authExpired = false;
+
+    QJsonObject root;
+    root.insert(QStringLiteral("action"), action);
+    root.insert(QStringLiteral("params"), QJsonObject::fromVariantMap(params));
+    root.insert(QStringLiteral("token"), m_token);
+
+    QNetworkRequest request(QUrl(m_serverAddress + QStringLiteral("/api/rpc")));
+    request.setHeader(QNetworkRequest::ContentTypeHeader,
+                      QStringLiteral("application/json"));
+
+    QNetworkReply *reply =
+        m_network.post(request, QJsonDocument(root).toJson(QJsonDocument::Compact));
+
+    QEventLoop loop;
+    QTimer timer;
+    timer.setSingleShot(true);
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+    timer.start(timeoutMs);
+    loop.exec();
+
+    if (!reply->isFinished()) {
+        reply->abort();
+        reply->deleteLater();
+        if (message)
+            *message = QStringLiteral("连接服务器超时，请检查服务端地址和网络");
+        return {};
+    }
+
+    const QByteArray data = reply->readAll();
+    const QNetworkReply::NetworkError networkError = reply->error();
+    const QString networkErrorText = reply->errorString();
+    reply->deleteLater();
+
+    if (networkError != QNetworkReply::NoError) {
+        if (message) {
+            *message = QStringLiteral("无法连接服务器：%1").arg(networkErrorText);
+        }
+        return {};
+    }
+
+    QJsonParseError parseError;
+    const QJsonDocument document = QJsonDocument::fromJson(data, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+        if (message)
+            *message = QStringLiteral("服务器返回数据格式错误");
+        return {};
+    }
+
+    const QVariantMap response = document.object().toVariantMap();
+    const bool success = response.value(QStringLiteral("ok")).toBool();
+    if (ok)
+        *ok = success;
+    if (message)
+        *message = response.value(QStringLiteral("message")).toString();
+    if (!success && authExpired) {
+        *authExpired =
+            response.value(QStringLiteral("authExpired")).toBool();
+    }
+    return response;
+}
+
+bool AppBackend::remoteMutation(const QString &action, const QVariantMap &params)
+{
+    bool ok = false;
+    QString messageText;
+    bool authExpired = false;
+    rpcCall(action, params, &ok, &messageText, &authExpired);
+
+    if (!ok) {
+        if (authExpired) {
+            m_token.clear();
+            clearSession();
+        }
+        emit message(false,
+                     messageText.isEmpty() ? QStringLiteral("操作失败")
+                                           : messageText);
+        return false;
+    }
+
+    notifyProductMutation();
+    emit message(true,
+                 messageText.isEmpty() ? QStringLiteral("操作成功") : messageText);
+    return true;
+}
+
+bool AppBackend::appendImagePayload(QVariantMap &params,
+                                    const QString &imagePath,
+                                    QString *error) const
+{
+    if (imagePath.trimmed().isEmpty())
+        return true;
+
+    const QString localPath = Utils::fromFileUrl(imagePath);
+    const QFileInfo info(localPath);
+    if (!info.exists() || !info.isFile()) {
+        if (error)
+            *error = QStringLiteral("图片文件不存在");
+        return false;
+    }
+    if (info.size() > 20 * 1024 * 1024) {
+        if (error)
+            *error = QStringLiteral("图片文件过大，最大支持 20MB");
+        return false;
+    }
+
+    QFile file(localPath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (error)
+            *error = QStringLiteral("无法读取图片文件");
+        return false;
+    }
+    const QByteArray data = file.readAll();
+    file.close();
+
+    params.insert(QStringLiteral("imageBase64"),
+                  QString::fromLatin1(data.toBase64()));
+    params.insert(QStringLiteral("imageName"), info.fileName());
+    return true;
+}
+
+void AppBackend::resolveRemoteImage(QVariantMap &product) const
+{
+    if (!m_remoteMode)
+        return;
+
+    QString path = product.value(QStringLiteral("imagePath")).toString();
+    if (path.isEmpty()) {
+        const QString fileUrl = product.value(QStringLiteral("imageUrl")).toString();
+        if (fileUrl.startsWith(QStringLiteral("file:")))
+            path = QUrl(fileUrl).toLocalFile();
+    }
+
+    if (path.isEmpty()) {
+        product.insert(QStringLiteral("imageUrl"), QString());
+        return;
+    }
+
+    const QString fileName = QFileInfo(path).fileName();
+    if (fileName.isEmpty()) {
+        product.insert(QStringLiteral("imageUrl"), QString());
+        return;
+    }
+
+    product.insert(QStringLiteral("imageUrl"),
+                   m_serverAddress + QStringLiteral("/api/image/")
+                       + QString::fromLatin1(QUrl::toPercentEncoding(fileName)));
+}
+
+QVariantList AppBackend::resolveRemoteImages(QVariantList products) const
+{
+    if (!m_remoteMode)
+        return products;
+
+    for (QVariant &item : products) {
+        QVariantMap product = item.toMap();
+        resolveRemoteImage(product);
+        item = product;
+    }
+    return products;
+}
+
+bool AppBackend::parsePrice(const QString &text, double *price, QString *error) const
+{
+    QString trimmed = text.trimmed();
+    trimmed.remove(QStringLiteral("￥"));
+    trimmed.remove(QStringLiteral("¥"));
+    trimmed = trimmed.trimmed();
+    bool ok = false;
+    const double value = QLocale::c().toDouble(trimmed, &ok);
+    if (!ok || value <= 0.0) {
+        if (error)
+            *error = QStringLiteral("请输入有效的商品价格");
+        return false;
+    }
+    if (price)
+        *price = value;
+    return true;
+}
+
+void AppBackend::reloadHome()
+{
+    if (m_currentUserId.isEmpty()) {
+        m_homeProducts.clear();
+        m_homeTotal = 0;
+        m_homePage = 1;
+        m_homePageCount = 1;
+        emit homeProductsChanged();
+        return;
+    }
+
+    if (m_remoteMode) {
+        bool ok = false;
+        QString messageText;
+        bool authExpired = false;
+        const QVariantMap response =
+            rpcCall(QStringLiteral("home"),
+                    {{QStringLiteral("keyword"), m_homeKeyword},
+                     {QStringLiteral("category"), m_homeCategory},
+                     {QStringLiteral("sort"), m_homeSort},
+                     {QStringLiteral("page"), m_homePage}},
+                    &ok,
+                    &messageText,
+                    &authExpired);
+        if (!ok) {
+            if (authExpired) {
+                m_token.clear();
+                clearSession();
+                return;
+            }
+            m_homeProducts.clear();
+            m_homeTotal = 0;
+            m_homePage = 1;
+            m_homePageCount = 1;
+            emit homeProductsChanged();
+            emit message(false, messageText);
+            return;
+        }
+        m_homeProducts = resolveRemoteImages(response.value(QStringLiteral("items")).toList());
+        m_homeTotal = response.value(QStringLiteral("total")).toInt();
+        m_homePage = qMax(1, response.value(QStringLiteral("page")).toInt());
+        m_homePageCount = qMax(1, response.value(QStringLiteral("pageCount")).toInt());
+        emit homeProductsChanged();
+        return;
+    }
+
+    const ProductManager::PageResult result =
+        m_products.listApproved(m_homeKeyword, m_homeCategory, m_homeSort, m_homePage, 20);
+    m_homeProducts = result.items;
+    m_homeTotal = result.total;
+    m_homePage = result.page;
+    m_homePageCount = result.pageCount;
+    emit homeProductsChanged();
+}
+
+void AppBackend::reloadMyProducts()
+{
+    if (m_currentUserId.isEmpty()) {
+        m_myProducts.clear();
+    } else if (m_remoteMode) {
+        bool ok = false;
+        QString messageText;
+        bool authExpired = false;
+        const QVariantMap response =
+            rpcCall(QStringLiteral("myProducts"),
+                    {},
+                    &ok,
+                    &messageText,
+                    &authExpired);
+        if (ok) {
+            m_myProducts =
+                resolveRemoteImages(response.value(QStringLiteral("items")).toList());
+        } else {
+            m_myProducts.clear();
+            if (authExpired) {
+                m_token.clear();
+                clearSession();
+                return;
+            }
+            emit message(false, messageText);
+        }
+    } else {
+        m_myProducts = m_products.listBySeller(m_currentUserId);
+    }
+    emit myProductsChanged();
+}
+
+void AppBackend::reloadMyOrders()
+{
+    if (m_currentUserId.isEmpty()) {
+        m_myOrders.clear();
+    } else if (m_remoteMode) {
+        bool ok = false;
+        QString messageText;
+        bool authExpired = false;
+        const QVariantMap response =
+            rpcCall(QStringLiteral("myOrders"),
+                    {},
+                    &ok,
+                    &messageText,
+                    &authExpired);
+        if (ok) {
+            m_myOrders =
+                resolveRemoteImages(response.value(QStringLiteral("items")).toList());
+        } else {
+            m_myOrders.clear();
+            if (authExpired) {
+                m_token.clear();
+                clearSession();
+                return;
+            }
+            emit message(false, messageText);
+        }
+    } else {
+        m_myOrders = m_orders.listForUser(m_currentUserId);
+    }
+    emit myOrdersChanged();
+}
+
+void AppBackend::reloadAdmin()
+{
+    m_pendingProducts.clear();
+    m_allUsers.clear();
+    if (m_remoteMode) {
+        if (isAdmin()) {
+            bool ok = false;
+            QString messageText;
+            bool authExpired = false;
+            const QVariantMap response =
+                rpcCall(QStringLiteral("adminData"),
+                        {{QStringLiteral("keyword"), m_adminKeyword}},
+                        &ok,
+                        &messageText,
+                        &authExpired);
+            if (ok) {
+                m_pendingProducts = resolveRemoteImages(
+                    response.value(QStringLiteral("pending")).toList());
+                m_allUsers =
+                    response.value(QStringLiteral("users")).toList();
+            } else if (authExpired) {
+                m_token.clear();
+                clearSession();
+                return;
+            } else {
+                emit message(false, messageText);
+            }
+        }
+        emit adminDataChanged();
+        return;
+    }
+
+    if (isAdmin()) {
+        m_pendingProducts = m_products.listPending();
+        m_allUsers = m_admin.listUsers(m_adminKeyword);
+    }
+    emit adminDataChanged();
+}
+
+void AppBackend::reloadStats()
+{
+    if (m_remoteMode) {
+        bool ok = false;
+        QString messageText;
+        bool authExpired = false;
+        const QVariantMap response =
+            rpcCall(QStringLiteral("stats"),
+                    {},
+                    &ok,
+                    &messageText,
+                    &authExpired);
+        if (!ok) {
+            if (authExpired) {
+                m_token.clear();
+                clearSession();
+                return;
+            }
+            emit message(false, messageText);
+            return;
+        }
+        m_stats = response.value(QStringLiteral("stats")).toMap();
+        emit statsChanged();
+        return;
+    }
+
+    m_stats = m_admin.statistics();
+    emit statsChanged();
+}
+
+void AppBackend::refreshCurrentUser()
+{
+    if (m_currentUserId.isEmpty())
+        return;
+    m_currentUser = m_auth.userById(m_currentUserId);
+    emit userChanged();
+}
+
+bool AppBackend::requireLogin(QString *error) const
+{
+    if (m_currentUserId.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("请先登录");
+        return false;
+    }
+    return true;
+}
+
+bool AppBackend::requireStudent(QString *error) const
+{
+    if (!requireLogin(error))
+        return false;
+    if (isAdmin()) {
+        if (error)
+            *error = QStringLiteral("管理员账号不参与交易");
+        return false;
+    }
+    return true;
+}
+
+bool AppBackend::requireAdmin(QString *error) const
+{
+    if (!requireLogin(error))
+        return false;
+    if (!isAdmin()) {
+        if (error)
+            *error = QStringLiteral("仅管理员可执行该操作");
+        return false;
+    }
+    return true;
+}
+
+void AppBackend::notifyProductMutation()
+{
+    reloadHome();
+    reloadMyProducts();
+    reloadMyOrders();
+    reloadAdmin();
+    reloadStats();
+}
