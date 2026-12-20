@@ -24,6 +24,7 @@ class AppBackend : public QObject
     Q_PROPERTY(QVariantList myProducts READ myProducts NOTIFY myProductsChanged)
     Q_PROPERTY(QVariantList myOrders READ myOrders NOTIFY myOrdersChanged)
     Q_PROPERTY(QVariantList pendingProducts READ pendingProducts NOTIFY adminDataChanged)
+    Q_PROPERTY(QVariantList passwordResets READ passwordResets NOTIFY adminDataChanged)
     Q_PROPERTY(QVariantList allUsers READ allUsers NOTIFY adminDataChanged)
     Q_PROPERTY(QVariantMap stats READ stats NOTIFY statsChanged)
     Q_PROPERTY(QStringList categories READ categories CONSTANT)
@@ -44,6 +45,7 @@ public:
     QVariantList myProducts() const;
     QVariantList myOrders() const;
     QVariantList pendingProducts() const;
+    QVariantList passwordResets() const;
     QVariantList allUsers() const;
     QVariantMap stats() const;
     QStringList categories() const;
@@ -60,6 +62,12 @@ public:
                                   const QString &confirmPassword,
                                   const QString &contact);
     Q_INVOKABLE void logout();
+    Q_INVOKABLE QVariantMap requestPasswordReset(const QString &studentId, const QString &name,
+                                                const QString &contact);
+    Q_INVOKABLE QVariantMap passwordResetStatus(const QString &studentId, const QString &ticket);
+    Q_INVOKABLE QVariantMap resetPassword(const QString &studentId, const QString &ticket,
+                                         const QString &newPassword, const QString &confirmPassword);
+    Q_INVOKABLE void reviewPasswordReset(int requestId, bool approve);
 
     Q_INVOKABLE void searchHome(const QString &keyword,
                                 int categoryIndex,
@@ -132,6 +140,7 @@ private:
                         bool *authExpired = nullptr,
                         int timeoutMs = 10000);
     bool remoteMutation(const QString &action, const QVariantMap &params);
+    QVariantMap recoveryRpc(const QString &action, const QVariantMap &params);
     bool appendImagePayload(QVariantMap &params,
                             const QString &imagePath,
                             QString *error) const;
@@ -162,6 +171,7 @@ private:
     QVariantList m_myProducts;
     QVariantList m_myOrders;
     QVariantList m_pendingProducts;
+    QVariantList m_passwordResets;
     QVariantList m_allUsers;
     QVariantMap m_stats;
     QString m_adminKeyword;

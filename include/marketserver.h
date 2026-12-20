@@ -33,6 +33,10 @@ private:
     ProductManager m_products;
     OrderManager m_orders;
     AdminManager m_admin;
-    QHash<QString, QString> m_sessions;
+    struct Session {
+        QString studentId;
+        QString salt;
+    };
+    QHash<QString, Session> m_sessions;
     quint16 m_port = 0;
 };

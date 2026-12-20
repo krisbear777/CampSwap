@@ -11,6 +11,7 @@ public:
         bool ok = false;
         QString message;
         QVariantMap user;
+        QString sessionSalt;
     };
 
     Result login(const QString &studentId, const QString &password);
@@ -29,7 +30,7 @@ public:
                         const QString &oldPassword,
                         const QString &newPassword,
                         const QString &confirmPassword,
-                        QString *error);
+                        QString *error, QString *sessionSalt = nullptr);
 
-    QVariantMap userById(const QString &studentId) const;
+    QVariantMap userById(const QString &studentId, const QString &sessionSalt = {}) const;
 };

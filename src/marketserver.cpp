@@ -1,4 +1,5 @@
 #include "marketserver.h"
+#include "passwordrecovery.h"
 #include "utils.h"
 
 #include <QDir>
@@ -38,6 +39,7 @@ QJsonObject failResponse(const QString &message, bool authExpired = false)
 bool isAdminAction(const QString &action)
 {
     return action == QStringLiteral("adminData")
+           || action == QStringLiteral("reviewPasswordReset")
            || action == QStringLiteral("adminUsers")
            || action == QStringLiteral("approveProduct")
            || action == QStringLiteral("rejectProduct")
@@ -216,7 +218,7 @@ QJsonObject MarketServer::dispatch(const QString &action,
             QUuid::createUuid().toString(QUuid::WithoutBraces);
         const QString studentId =
             result.user.value(QStringLiteral("studentId")).toString();
-        m_sessions.insert(sessionToken, studentId);
+        m_sessions.insert(sessionToken, Session{studentId, result.sessionSalt});
 
         QJsonObject response = okResponse(result.message);
         response.insert(QStringLiteral("token"), sessionToken);
@@ -235,6 +237,21 @@ QJsonObject MarketServer::dispatch(const QString &action,
         return result.ok ? okResponse(result.message) : failResponse(result.message);
     }
 
+    if (action == QStringLiteral("requestPasswordReset")) {
+        return QJsonObject::fromVariantMap(PasswordRecovery::request(
+            params.value("studentId").toString(), params.value("name").toString(),
+            params.value("contact").toString()));
+    }
+    if (action == QStringLiteral("passwordResetStatus")) {
+        return QJsonObject::fromVariantMap(PasswordRecovery::status(
+            params.value("studentId").toString(), params.value("ticket").toString()));
+    }
+    if (action == QStringLiteral("resetPassword")) {
+        return QJsonObject::fromVariantMap(PasswordRecovery::reset(
+            params.value("studentId").toString(), params.value("ticket").toString(),
+            params.value("newPassword").toString(), params.value("confirmPassword").toString()));
+    }
+
     if (action == QStringLiteral("logout")) {
         m_sessions.remove(token);
         return okResponse(QStringLiteral("已退出登录"));
@@ -246,8 +263,10 @@ QJsonObject MarketServer::dispatch(const QString &action,
     if (!m_sessions.contains(token))
         return failResponse(QStringLiteral("登录已失效，请重新登录"), true);
 
-    const QString sessionId = m_sessions.value(token);
-    const QVariantMap user = m_auth.userById(sessionId);
+    const Session session = m_sessions.value(token);
+    const QString sessionId = session.studentId;
+    // Credential changes invalidate sessions even when another process resets the password.
+    const QVariantMap user = m_auth.userById(sessionId, session.salt);
     if (user.isEmpty() || user.value(QStringLiteral("banned")).toBool()) {
         m_sessions.remove(token);
         return failResponse(QStringLiteral("账号状态异常，请重新登录"), true);
@@ -424,6 +443,8 @@ QJsonObject MarketServer::dispatch(const QString &action,
 
     if (action == QStringLiteral("adminData")) {
         QJsonObject response = okResponse();
+        response.insert(QStringLiteral("passwordResets"),
+                        QJsonArray::fromVariantList(PasswordRecovery::pending()));
         response.insert(
             QStringLiteral("pending"),
             QJsonArray::fromVariantList(m_products.listPending()));
@@ -432,6 +453,13 @@ QJsonObject MarketServer::dispatch(const QString &action,
             QJsonArray::fromVariantList(
                 m_admin.listUsers(params.value(QStringLiteral("keyword")).toString())));
         return response;
+    }
+
+    if (action == QStringLiteral("reviewPasswordReset")) {
+        if (!params.value("approve").isBool())
+            return failResponse(QStringLiteral("请选择审核结果"));
+        return QJsonObject::fromVariantMap(PasswordRecovery::review(
+            sessionId, params.value("id").toInt(), params.value("approve").toBool()));
     }
 
     if (action == QStringLiteral("adminUsers")) {
@@ -505,7 +533,7 @@ QJsonObject MarketServer::dispatch(const QString &action,
                 params.value(QStringLiteral("oldPassword")).toString(),
                 params.value(QStringLiteral("newPassword")).toString(),
                 params.value(QStringLiteral("confirmPassword")).toString(),
-                &error)) {
+                &error, &m_sessions[token].salt)) {
             return failResponse(error);
         }
         return okResponse(QStringLiteral("密码修改成功"));

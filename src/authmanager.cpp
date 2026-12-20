@@ -124,6 +124,7 @@ AuthManager::Result AuthManager::login(const QString &studentId, const QString &
 
     result.ok = true;
     result.message = QStringLiteral("登录成功");
+    result.sessionSalt = user.salt;
     result.user = userById(id);
     return result;
 }
@@ -226,10 +227,10 @@ bool AuthManager::updateProfile(const QString &studentId,
 }
 
 bool AuthManager::changePassword(const QString &studentId,
-                                 const QString &oldPassword,
-                                 const QString &newPassword,
-                                 const QString &confirmPassword,
-                                 QString *error)
+                                  const QString &oldPassword,
+                                  const QString &newPassword,
+                                  const QString &confirmPassword,
+                                  QString *error, QString *sessionSalt)
 {
     if (newPassword.size() < 6 || newPassword.size() > 64) {
         if (error)
@@ -265,25 +266,30 @@ bool AuthManager::changePassword(const QString &studentId,
     QSqlQuery update(Database::instance().db());
     update.prepare(QStringLiteral(
         "UPDATE users SET password_hash = ?, salt = ?, failed_attempts = 0, "
-        "lock_until = 0 WHERE student_id = ?"));
+        "lock_until = 0 WHERE student_id = ? AND salt = ?"));
     update.addBindValue(newHash);
     update.addBindValue(newSalt);
     update.addBindValue(studentId);
-    if (!update.exec()) {
+    update.addBindValue(salt);
+    if (!update.exec() || update.numRowsAffected() != 1) {
         if (error)
-            *error = QStringLiteral("修改密码失败：%1").arg(update.lastError().text());
+            *error = QStringLiteral("修改密码失败，请重新登录后重试");
         return false;
     }
+    if (sessionSalt)
+        *sessionSalt = newSalt;
     return true;
 }
 
-QVariantMap AuthManager::userById(const QString &studentId) const
+QVariantMap AuthManager::userById(const QString &studentId, const QString &sessionSalt) const
 {
     QSqlQuery query(Database::instance().db());
     query.prepare(QStringLiteral("SELECT %1 FROM users WHERE student_id = ?")
                       .arg(selectUserColumns()));
     query.addBindValue(studentId);
     if (!query.exec() || !query.next())
+        return {};
+    if (!sessionSalt.isEmpty() && sessionSalt != query.value(QStringLiteral("salt")).toString())
         return {};
     return userRowToMap(query);
 }

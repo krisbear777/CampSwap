@@ -1,4 +1,5 @@
 #include "appbackend.h"
+#include "passwordrecovery.h"
 #include "utils.h"
 
 #include <QEventLoop>
@@ -66,6 +67,11 @@ QVariantList AppBackend::myOrders() const
 QVariantList AppBackend::pendingProducts() const
 {
     return m_pendingProducts;
+}
+
+QVariantList AppBackend::passwordResets() const
+{
+    return m_passwordResets;
 }
 
 QVariantList AppBackend::allUsers() const
@@ -222,6 +228,62 @@ bool AppBackend::registerUser(const QString &studentId,
     return result.ok;
 }
 
+QVariantMap AppBackend::recoveryRpc(const QString &action, const QVariantMap &params)
+{
+    bool ok = false;
+    bool expired = false;
+    QString text;
+    const QVariantMap response = rpcCall(action, params, &ok, &text, &expired);
+    if (expired) {
+        m_token.clear();
+        clearSession();
+    }
+    if (!ok)
+        return {{"ok", false}, {"message", text}};
+    return response;
+}
+
+QVariantMap AppBackend::requestPasswordReset(const QString &studentId, const QString &name,
+                                             const QString &contact)
+{
+    if (!m_remoteMode)
+        return PasswordRecovery::request(studentId, name, contact);
+    return recoveryRpc(QStringLiteral("requestPasswordReset"),
+                       {{"studentId", studentId}, {"name", name}, {"contact", contact}});
+}
+
+QVariantMap AppBackend::passwordResetStatus(const QString &studentId, const QString &ticket)
+{
+    if (!m_remoteMode)
+        return PasswordRecovery::status(studentId, ticket);
+    return recoveryRpc(QStringLiteral("passwordResetStatus"),
+                       {{"studentId", studentId}, {"ticket", ticket}});
+}
+
+QVariantMap AppBackend::resetPassword(const QString &studentId, const QString &ticket,
+                                      const QString &newPassword, const QString &confirmPassword)
+{
+    if (!m_remoteMode)
+        return PasswordRecovery::reset(studentId, ticket, newPassword, confirmPassword);
+    return recoveryRpc(QStringLiteral("resetPassword"),
+                       {{"studentId", studentId}, {"ticket", ticket},
+                        {"newPassword", newPassword}, {"confirmPassword", confirmPassword}});
+}
+
+void AppBackend::reviewPasswordReset(int requestId, bool approve)
+{
+    QString error;
+    if (!requireAdmin(&error)) {
+        emit message(false, error);
+        return;
+    }
+    const QVariantMap response = m_remoteMode
+        ? recoveryRpc(QStringLiteral("reviewPasswordReset"), {{"id", requestId}, {"approve", approve}})
+        : PasswordRecovery::review(m_currentUserId, requestId, approve);
+    reloadAdmin();
+    emit message(response.value("ok").toBool(), response.value("message").toString());
+}
+
 void AppBackend::logout()
 {
     if (m_remoteMode && !m_token.isEmpty()) {
@@ -247,6 +309,7 @@ void AppBackend::clearSession()
     m_myProducts.clear();
     m_myOrders.clear();
     m_pendingProducts.clear();
+    m_passwordResets.clear();
     m_allUsers.clear();
     m_stats.clear();
     m_adminKeyword.clear();
@@ -1034,6 +1097,7 @@ void AppBackend::reloadMyOrders()
 void AppBackend::reloadAdmin()
 {
     m_pendingProducts.clear();
+    m_passwordResets.clear();
     m_allUsers.clear();
     if (m_remoteMode) {
         if (isAdmin()) {
@@ -1049,6 +1113,7 @@ void AppBackend::reloadAdmin()
             if (ok) {
                 m_pendingProducts = resolveRemoteImages(
                     response.value(QStringLiteral("pending")).toList());
+                m_passwordResets = response.value(QStringLiteral("passwordResets")).toList();
                 m_allUsers =
                     response.value(QStringLiteral("users")).toList();
             } else if (authExpired) {
@@ -1065,6 +1130,7 @@ void AppBackend::reloadAdmin()
 
     if (isAdmin()) {
         m_pendingProducts = m_products.listPending();
+        m_passwordResets = PasswordRecovery::pending();
         m_allUsers = m_admin.listUsers(m_adminKeyword);
     }
     emit adminDataChanged();
