@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import CampSwap
 
 Item {
     id: page
@@ -49,11 +50,12 @@ Item {
 
     RowLayout {
         anchors.fill: parent
-        anchors.margins: Math.min(72, page.width * 0.07)
-        spacing: 64
+        anchors.margins: Math.min(72, page.width * 0.05, page.height * 0.05)
+        spacing: Math.min(64, page.width * 0.04)
 
         ColumnLayout {
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             Layout.alignment: Qt.AlignVCenter
             spacing: 18
 
@@ -89,6 +91,7 @@ Item {
             }
 
             Text {
+                Layout.fillWidth: true
                 Layout.maximumWidth: 520
                 text: "让闲置物品在校园里重新流动。实名学号认证、管理员审核、线下当面交易，安心又环保。"
                 font.pixelSize: 19
@@ -121,7 +124,7 @@ Item {
             Layout.preferredWidth: 430
             Layout.maximumWidth: 430
             Layout.alignment: Qt.AlignVCenter
-            implicitHeight: loginCard.implicitHeight
+            implicitHeight: loginCard.implicitHeight + 2 * loginCard.anchors.margins
             radius: 20
             color: "#ffffff"
             border.color: "#dfe8e2"
@@ -130,8 +133,8 @@ Item {
             ColumnLayout {
                 id: loginCard
                 anchors.fill: parent
-                anchors.margins: 34
-                spacing: 14
+                anchors.margins: page.height < 750 ? 22 : 34
+                spacing: page.height < 750 ? 9 : 14
 
                 Text {
                     text: "账号登录"
@@ -168,10 +171,20 @@ Item {
                     onAccepted: doLogin()
                 }
 
-                CheckBox {
-                    id: showPassword
-                    text: "显示密码"
-                    font.pixelSize: 12
+                RowLayout {
+                    Layout.fillWidth: true
+                    CheckBox {
+                        id: showPassword
+                        text: "显示密码"
+                        font.pixelSize: 12
+                    }
+                    Item { Layout.fillWidth: true }
+                    Button {
+                        text: "忘记密码？"
+                        flat: true
+                        font.pixelSize: 13
+                        onClicked: recovery.openFor(loginId.text)
+                    }
                 }
 
                 Text {
@@ -223,8 +236,8 @@ Item {
                         anchors.fill: parent
                         anchors.margins: 10
                         text: backend.remoteMode
-                              ? "已连接局域网服务器：" + backend.serverAddress + "\n初始管理员账号：admin / admin123"
-                              : "初始管理员账号：admin / admin123"
+                              ? "局域网服务器：" + backend.serverAddress
+                              : "单机模式 · 请在注册账号的设备上登录或找回密码"
                         font.pixelSize: 11
                         color: "#72837a"
                         horizontalAlignment: Text.AlignHCenter
@@ -232,6 +245,17 @@ Item {
                     }
                 }
             }
+        }
+    }
+
+    PasswordRecoveryDialog {
+        id: recovery
+        onPasswordReset: function(studentId) {
+            loginId.text = studentId
+            loginPassword.clear()
+            loginError.text = ""
+            showPassword.checked = false
+            loginPassword.forceActiveFocus()
         }
     }
 

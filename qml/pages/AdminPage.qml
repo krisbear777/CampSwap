@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import CampSwap
 
 Item {
     id: page
@@ -87,6 +88,10 @@ Item {
             }
             TabButton {
                 text: "用户管理 (" + backend.allUsers.length + ")"
+            }
+            TabButton {
+                text: "密码找回 (" + backend.passwordResets.length + ")"
+                onClicked: backend.refreshAdmin()
             }
         }
 
@@ -381,6 +386,7 @@ Item {
                     }
                 }
             }
+            PasswordResetReviews { }
         }
     }
 
