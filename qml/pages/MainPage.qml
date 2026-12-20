@@ -153,6 +153,21 @@ Item {
                     }
                 }
 
+                Rectangle {
+                    Layout.preferredHeight: 28
+                    implicitWidth: modeBadge.implicitWidth + 18
+                    radius: 14
+                    color: backend.remoteMode ? "#eaf5ee" : "#f4f8f5"
+
+                    Text {
+                        id: modeBadge
+                        anchors.centerIn: parent
+                        text: backend.remoteMode ? "局域网模式" : "单机模式"
+                        font.pixelSize: 11
+                        color: backend.remoteMode ? "#2f7d5a" : "#72837a"
+                    }
+                }
+
                 Button {
                     text: "退出"
                     flat: true

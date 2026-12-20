@@ -1,4 +1,5 @@
 #include "appbackend.h"
+#include "database.h"
 #include "passwordrecovery.h"
 #include "utils.h"
 
@@ -7,12 +8,64 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonParseError>
 #include <QLocale>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QTimer>
 #include <QUrl>
 #include <QVariant>
+
+namespace {
+
+QString normalizeServerAddress(const QString &input, QString *error)
+{
+    QString address = input.trimmed();
+    if (address.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("请输入服务器地址");
+        return {};
+    }
+    if (!address.contains(QStringLiteral("://")))
+        address.prepend(QStringLiteral("http://"));
+
+    const QUrl url(address);
+    const QString scheme = url.scheme().toLower();
+    if (!url.isValid() || url.host().isEmpty()) {
+        if (error)
+            *error = QStringLiteral("服务器地址格式无效，例如 192.168.1.20:8080");
+        return {};
+    }
+    if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https")) {
+        if (error)
+            *error = QStringLiteral("仅支持 http 或 https 协议");
+        return {};
+    }
+
+    int port = url.port();
+    if (port < 0)
+        port = 8080;
+    if (port < 1 || port > 65535) {
+        if (error)
+            *error = QStringLiteral("端口号无效");
+        return {};
+    }
+
+    QString host = url.host();
+    if (host.contains(QLatin1Char(':')))
+        host = QStringLiteral("[%1]").arg(host);
+    return QStringLiteral("%1://%2:%3")
+        .arg(scheme, host, QString::number(port));
+}
+
+QString imageFileNameFromPath(const QString &path)
+{
+    const int slash = qMax(path.lastIndexOf(QLatin1Char('/')),
+                           path.lastIndexOf(QLatin1Char('\\')));
+    return slash >= 0 ? path.mid(slash + 1) : path;
+}
+
+}
 
 AppBackend::AppBackend(QObject *parent)
     : QObject(parent)
@@ -106,23 +159,141 @@ QString AppBackend::serverAddress() const
 
 void AppBackend::setRemoteServer(const QString &serverAddress)
 {
-    QString address = serverAddress.trimmed();
+    QString error;
+    const QString address = normalizeServerAddress(serverAddress, &error);
     if (address.isEmpty())
         return;
-    if (!address.contains(QStringLiteral("://")))
-        address.prepend(QStringLiteral("http://"));
 
-    QUrl url(address);
-    if (url.port() < 0)
-        url.setPort(8080);
-
-    m_serverAddress = QStringLiteral("%1://%2:%3")
-                          .arg(url.scheme().isEmpty() ? QStringLiteral("http")
-                                                      : url.scheme(),
-                               url.host(),
-                               QString::number(url.port()));
+    m_serverAddress = address;
     m_remoteMode = true;
     emit remoteModeChanged();
+}
+
+QVariantMap AppBackend::testServerConnection(const QString &serverAddress)
+{
+    QString error;
+    const QString address = normalizeServerAddress(serverAddress, &error);
+    if (address.isEmpty())
+        return {{QStringLiteral("ok"), false},
+                {QStringLiteral("message"), error}};
+
+    QNetworkRequest request(QUrl(address + QStringLiteral("/api/ping")));
+    request.setHeader(QNetworkRequest::UserAgentHeader,
+                      QStringLiteral("CampSwap/1.0"));
+    QNetworkReply *reply = m_network.get(request);
+
+    QEventLoop loop;
+    QTimer timer;
+    timer.setSingleShot(true);
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+    timer.start(4000);
+    loop.exec();
+
+    if (!reply->isFinished()) {
+        reply->abort();
+        reply->deleteLater();
+        return {{QStringLiteral("ok"), false},
+                {QStringLiteral("message"),
+                 QStringLiteral("连接超时，请检查服务端是否启动、IP 和端口是否正确")}};
+    }
+
+    const QByteArray data = reply->readAll();
+    const QNetworkReply::NetworkError networkError = reply->error();
+    const QString networkErrorText = reply->errorString();
+    reply->deleteLater();
+
+    if (networkError != QNetworkReply::NoError) {
+        return {{QStringLiteral("ok"), false},
+                {QStringLiteral("message"),
+                 QStringLiteral("连接失败：%1").arg(networkErrorText)}};
+    }
+
+    QJsonParseError parseError;
+    const QJsonDocument document = QJsonDocument::fromJson(data, &parseError);
+    if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+        return {{QStringLiteral("ok"), false},
+                {QStringLiteral("message"),
+                 QStringLiteral("该地址不是有效的 CampSwap 服务端")}};
+    }
+
+    const QJsonObject object = document.object();
+    if (!object.value(QStringLiteral("ok")).toBool()
+        || object.value(QStringLiteral("service")).toString() != QStringLiteral("CampSwap")) {
+        return {{QStringLiteral("ok"), false},
+                {QStringLiteral("message"),
+                 QStringLiteral("该地址不是有效的 CampSwap 服务端")}};
+    }
+
+    return {{QStringLiteral("ok"), true},
+            {QStringLiteral("message"), QStringLiteral("连接成功：CampSwap 服务端可用")},
+            {QStringLiteral("address"), address}};
+}
+
+bool AppBackend::connectToServer(const QString &serverAddress)
+{
+    QString error;
+    const QString address = normalizeServerAddress(serverAddress, &error);
+    if (address.isEmpty()) {
+        emit message(false, error);
+        return false;
+    }
+
+    if (m_remoteMode && m_serverAddress == address) {
+        emit message(true, QStringLiteral("已连接到 %1").arg(address));
+        return true;
+    }
+
+    const QVariantMap probe = testServerConnection(address);
+    if (!probe.value(QStringLiteral("ok")).toBool()) {
+        emit message(false, probe.value(QStringLiteral("message")).toString());
+        return false;
+    }
+
+    if (m_remoteMode && !m_token.isEmpty()) {
+        bool ok = false;
+        QString messageText;
+        rpcCall(QStringLiteral("logout"), {}, &ok, &messageText, nullptr, 2000);
+    }
+    m_token.clear();
+    if (loggedIn() || !m_currentUser.isEmpty())
+        clearSession();
+
+    m_serverAddress = address;
+    m_remoteMode = true;
+    emit remoteModeChanged();
+    emit message(true, QStringLiteral("已连接到局域网服务器：%1").arg(address));
+    return true;
+}
+
+bool AppBackend::useLocalMode()
+{
+    if (!m_remoteMode) {
+        emit message(true, QStringLiteral("当前已是单机模式"));
+        return true;
+    }
+
+    QString databaseError;
+    if (!Database::instance().init(&databaseError)) {
+        emit message(false,
+                     QStringLiteral("无法切换到单机模式：%1").arg(databaseError));
+        return false;
+    }
+
+    if (!m_token.isEmpty()) {
+        bool ok = false;
+        QString messageText;
+        rpcCall(QStringLiteral("logout"), {}, &ok, &messageText, nullptr, 2000);
+    }
+    m_token.clear();
+    if (loggedIn() || !m_currentUser.isEmpty())
+        clearSession();
+
+    m_remoteMode = false;
+    m_serverAddress.clear();
+    emit remoteModeChanged();
+    emit message(true, QStringLiteral("已切换到单机模式"));
+    return true;
 }
 
 bool AppBackend::login(const QString &studentId, const QString &password)
@@ -933,7 +1104,7 @@ void AppBackend::resolveRemoteImage(QVariantMap &product) const
         return;
     }
 
-    const QString fileName = QFileInfo(path).fileName();
+    const QString fileName = imageFileNameFromPath(path);
     if (fileName.isEmpty()) {
         product.insert(QStringLiteral("imageUrl"), QString());
         return;

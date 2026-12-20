@@ -54,6 +54,9 @@ public:
     QString serverAddress() const;
 
     void setRemoteServer(const QString &serverAddress);
+    Q_INVOKABLE QVariantMap testServerConnection(const QString &serverAddress);
+    Q_INVOKABLE bool connectToServer(const QString &serverAddress);
+    Q_INVOKABLE bool useLocalMode();
 
     Q_INVOKABLE bool login(const QString &studentId, const QString &password);
     Q_INVOKABLE bool registerUser(const QString &studentId,

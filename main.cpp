@@ -16,16 +16,30 @@ namespace {
 struct Options
 {
     bool server = false;
+    bool help = false;
     quint16 port = 8080;
     QString connectAddress;
 };
+
+void printUsage()
+{
+    qInfo().noquote()
+        << QStringLiteral("CampSwap 使用说明：\n"
+                          "  单机模式（默认）：直接运行，使用本机数据库\n"
+                          "  服务端模式：./appCampSwap --server [--port 8080]\n"
+                          "  客户端模式：./appCampSwap --connect <服务端IP>:<端口>\n"
+                          "  示例：./appCampSwap --connect 192.168.1.20:8080\n"
+                          "  也可在登录页点击“连接设置”在界面内切换单机/局域网模式。");
+}
 
 Options parseOptions(int argc, char *argv[])
 {
     Options options;
     for (int i = 1; i < argc; ++i) {
         const QString arg = QString::fromLocal8Bit(argv[i]);
-        if (arg == QStringLiteral("--server") || arg == QStringLiteral("-s")) {
+        if (arg == QStringLiteral("--help") || arg == QStringLiteral("-h")) {
+            options.help = true;
+        } else if (arg == QStringLiteral("--server") || arg == QStringLiteral("-s")) {
             options.server = true;
         } else if (arg == QStringLiteral("--port") && i + 1 < argc) {
             bool ok = false;
@@ -70,6 +84,11 @@ void printServerAddresses(quint16 port)
 int main(int argc, char *argv[])
 {
     const Options options = parseOptions(argc, argv);
+
+    if (options.help) {
+        printUsage();
+        return 0;
+    }
 
     if (options.server) {
         QCoreApplication app(argc, argv);
@@ -117,6 +136,11 @@ int main(int argc, char *argv[])
     AppBackend backend;
     if (!options.connectAddress.isEmpty()) {
         backend.setRemoteServer(options.connectAddress);
+        if (!backend.remoteMode()) {
+            qCritical().noquote()
+                << QStringLiteral("服务端地址无效：%1").arg(options.connectAddress);
+            return -1;
+        }
         qInfo().noquote()
             << QStringLiteral("连接到局域网服务端：%1")
                    .arg(backend.serverAddress());

@@ -55,6 +55,7 @@ qt_add_qml_module(appCampSwap
         qml/components/PasswordResetReviews.qml
         qml/components/ProductCard.qml
         qml/components/ProductDetailDialog.qml
+        qml/components/ServerSettingsDialog.qml
         qml/components/Toast.qml
 )
 

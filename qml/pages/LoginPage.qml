@@ -227,25 +227,40 @@ Item {
                 Rectangle {
                     Layout.fillWidth: true
                     Layout.topMargin: 4
-                    implicitHeight: adminHint.implicitHeight + 20
+                    implicitHeight: modeHint.implicitHeight + 16
                     radius: 10
                     color: "#f4f8f5"
 
-                    Text {
-                        id: adminHint
+                    RowLayout {
                         anchors.fill: parent
-                        anchors.margins: 10
-                        text: backend.remoteMode
-                              ? "局域网服务器：" + backend.serverAddress
-                              : "单机模式 · 请在注册账号的设备上登录或找回密码"
-                        font.pixelSize: 11
-                        color: "#72837a"
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
+                        anchors.margins: 8
+                        spacing: 8
+
+                        Text {
+                            id: modeHint
+                            Layout.fillWidth: true
+                            text: backend.remoteMode
+                                  ? "局域网服务器：" + backend.serverAddress
+                                  : "单机模式 · 请在注册账号的设备上登录或找回密码"
+                            font.pixelSize: 11
+                            color: "#72837a"
+                            wrapMode: Text.WordWrap
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        Button {
+                            text: "连接设置"
+                            flat: true
+                            font.pixelSize: 11
+                            onClicked: serverSettings.open()
+                        }
                     }
                 }
             }
         }
+    }
+
+    ServerSettingsDialog {
+        id: serverSettings
     }
 
     PasswordRecoveryDialog {
