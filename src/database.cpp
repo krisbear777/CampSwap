@@ -77,6 +77,31 @@ bool Database::createSchema(QString *error)
             "lock_until INTEGER NOT NULL DEFAULT 0,"
             "created_at INTEGER NOT NULL DEFAULT 0"
             ")"),
+        // Preserve registration details independently of later profile edits.
+        // For accounts predating this table the current profile is the only snapshot.
+        QStringLiteral(
+            "CREATE TABLE IF NOT EXISTS registration_details ("
+            "student_id TEXT PRIMARY KEY REFERENCES users(student_id) ON DELETE CASCADE,"
+            "name TEXT NOT NULL, contact TEXT NOT NULL)"),
+        QStringLiteral(
+            "CREATE TRIGGER IF NOT EXISTS save_registration_details AFTER INSERT ON users "
+            "WHEN NEW.role = 0 BEGIN "
+            "INSERT INTO registration_details VALUES(NEW.student_id, NEW.name, NEW.contact); END"),
+        QStringLiteral(
+            "INSERT OR IGNORE INTO registration_details(student_id, name, contact) "
+            "SELECT student_id, name, contact FROM users WHERE role = 0"),
+        QStringLiteral(
+            "CREATE TABLE IF NOT EXISTS password_resets ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            "student_id TEXT NOT NULL UNIQUE REFERENCES users(student_id) ON DELETE CASCADE,"
+            "ticket_hash BLOB NOT NULL,"
+            "status TEXT NOT NULL CHECK(status IN ('pending','approved','rejected')),"
+            "created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)"),
+        // Consume the ticket in the same statement that changes the password.
+        QStringLiteral(
+            "CREATE TRIGGER IF NOT EXISTS invalidate_password_reset "
+            "AFTER UPDATE OF password_hash, banned, role ON users BEGIN "
+            "DELETE FROM password_resets WHERE student_id = NEW.student_id; END"),
         QStringLiteral(
             "CREATE TABLE IF NOT EXISTS products ("
             "id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -136,7 +161,7 @@ bool Database::seedAdmin(QString *error)
         return true;
 
     const QString salt = Utils::generateSalt();
-    const QString hash = Utils::hashPassword(QStringLiteral("admin123"), salt);
+    const QString hash = Utils::hashPassword(initialAdminPassword(), salt);
 
     QSqlQuery insert(db());
     insert.prepare(QStringLiteral(

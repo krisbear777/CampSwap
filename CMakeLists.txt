@@ -21,6 +21,7 @@ qt_add_executable(appCampSwap
     include/marketserver.h
     include/models.h
     include/ordermanager.h
+    include/passwordrecovery.h
     include/productmanager.h
     include/utils.h
 
@@ -30,6 +31,7 @@ qt_add_executable(appCampSwap
     src/database.cpp
     src/marketserver.cpp
     src/ordermanager.cpp
+    src/passwordrecovery.cpp
     src/productmanager.cpp
     src/utils.cpp
 )

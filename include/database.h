@@ -7,6 +7,7 @@ class Database
 {
 public:
     static Database &instance();
+    static QString initialAdminPassword() { return QStringLiteral("admin123"); }
 
     bool init(QString *error = nullptr);
     QSqlDatabase db() const;
