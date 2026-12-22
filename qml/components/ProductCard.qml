@@ -35,7 +35,7 @@ Rectangle {
 
             Image {
                 anchors.fill: parent
-                source: card.product.imageUrl || ""
+                source: card.product.thumbUrl || card.product.imageUrl || ""
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true
                 cache: true
@@ -44,7 +44,7 @@ Rectangle {
 
             Text {
                 anchors.centerIn: parent
-                text: card.product.imageUrl ? "" : (card.product.category || "闲置好物")
+                text: (card.product.thumbUrl || card.product.imageUrl) ? "" : (card.product.category || "闲置好物")
                 font.pixelSize: 18
                 color: "#9bb1a3"
                 font.bold: true

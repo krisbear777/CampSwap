@@ -256,8 +256,14 @@ QVariantList OrderManager::listForUser(const QString &userId) const
         map.insert(QStringLiteral("title"), query.value(7).toString());
         map.insert(QStringLiteral("price"), price);
         map.insert(QStringLiteral("priceText"), Utils::formatPrice(price));
-        map.insert(QStringLiteral("imageUrl"),
-                   Utils::toFileUrl(query.value(9).toString()));
+        const QString imagePath =
+            Utils::resolveStoredImagePath(query.value(9).toString());
+        map.insert(QStringLiteral("imagePath"), imagePath);
+        map.insert(QStringLiteral("imageUrl"), Utils::toFileUrl(imagePath));
+        map.insert(QStringLiteral("thumbUrl"),
+                   imagePath.isEmpty()
+                       ? QString()
+                       : Utils::toFileUrl(Utils::thumbnailPathForImage(imagePath)));
         map.insert(QStringLiteral("category"), query.value(10).toString());
         map.insert(QStringLiteral("buyerName"), query.value(11).toString());
         map.insert(QStringLiteral("buyerContact"), query.value(12).toString());

@@ -4,6 +4,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QHostInfo>
 #include <QFileInfo>
 #include <QHostAddress>
 #include <QHttpServerRequest>
@@ -15,6 +16,8 @@
 #include <QUuid>
 #include <QVariant>
 #include <QVariantList>
+
+#include <chrono>
 
 namespace {
 
@@ -85,9 +88,9 @@ QString storeUploadedImage(const QJsonObject &params, QString *error)
             *error = QStringLiteral("上传图片数据无效");
         return {};
     }
-    if (data.size() > 20 * 1024 * 1024) {
+    if (data.size() > 6 * 1024 * 1024) {
         if (error)
-            *error = QStringLiteral("图片文件过大，最大支持 20MB");
+            *error = QStringLiteral("图片文件过大，最大支持 6MB");
         return {};
     }
 
@@ -98,9 +101,17 @@ QString storeUploadedImage(const QJsonObject &params, QString *error)
         return {};
     }
 
+    QString extension = QStringLiteral(".img");
+    if (data.startsWith("\xFF\xD8\xFF"))
+        extension = QStringLiteral(".jpg");
+    else if (data.startsWith("\x89PNG\r\n\x1A\n"))
+        extension = QStringLiteral(".png");
+    else if (data.size() > 12 && data.mid(8, 4) == "WEBP")
+        extension = QStringLiteral(".webp");
+
     const QString path = dir.filePath(
-        QStringLiteral("upload-%1.img")
-            .arg(QUuid::createUuid().toString(QUuid::WithoutBraces)));
+        QStringLiteral("upload-%1%2")
+            .arg(QUuid::createUuid().toString(QUuid::WithoutBraces), extension));
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
         if (error)
@@ -122,13 +133,17 @@ QString storeUploadedImage(const QJsonObject &params, QString *error)
 
 MarketServer::MarketServer(QObject *parent)
     : QObject(parent)
+    , m_instanceId(QUuid::createUuid().toString(QUuid::WithoutBraces))
 {
 }
 
 bool MarketServer::start(quint16 port, QString *error)
 {
     QHttpServerConfiguration configuration = m_http.configuration();
-    configuration.setMaximumBodySize(30 * 1024 * 1024);
+    configuration.setMaximumBodySize(12 * 1024 * 1024);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 11, 0)
+    configuration.setKeepAliveTimeout(std::chrono::seconds(300));
+#endif
     m_http.setConfiguration(configuration);
 
     m_http.route(QStringLiteral("/api/ping"),
@@ -158,6 +173,26 @@ bool MarketServer::start(quint16 port, QString *error)
                      return QHttpServerResponse::fromFile(path);
                  });
 
+    m_http.route(QStringLiteral("/api/thumb/<arg>"),
+                 QHttpServerRequest::Method::Get,
+                 this,
+                 [](const QString &fileName) -> QHttpServerResponse {
+                     if (fileName.isEmpty()
+                         || QFileInfo(fileName).fileName() != fileName) {
+                         return QHttpServerResponse(
+                             QHttpServerResponse::StatusCode::BadRequest);
+                     }
+                     const QString original =
+                         QDir(Utils::imagesDir()).filePath(fileName);
+                     if (!QFileInfo::exists(original)) {
+                         return QHttpServerResponse(
+                             QHttpServerResponse::StatusCode::NotFound);
+                     }
+                     const QString thumb = Utils::ensureThumbnail(original);
+                     const QString path = thumb.isEmpty() ? original : thumb;
+                     return QHttpServerResponse::fromFile(path);
+                 });
+
     m_http.route(QStringLiteral("/api/rpc"),
                  QHttpServerRequest::Method::Post,
                  this,
@@ -182,6 +217,40 @@ bool MarketServer::start(quint16 port, QString *error)
     }
 
     m_port = m_tcpServer.serverPort();
+
+    if (!m_discoverySocket) {
+        m_discoverySocket = new QUdpSocket(this);
+        if (m_discoverySocket->bind(QHostAddress::AnyIPv4,
+                                    Utils::kDiscoveryPort,
+                                    QUdpSocket::ShareAddress
+                                        | QUdpSocket::ReuseAddressHint)) {
+            connect(m_discoverySocket, &QUdpSocket::readyRead, this, [this]() {
+                while (m_discoverySocket
+                       && m_discoverySocket->hasPendingDatagrams()) {
+                    QByteArray datagram;
+                    datagram.resize(
+                        int(m_discoverySocket->pendingDatagramSize()));
+                    QHostAddress sender;
+                    quint16 senderPort = 0;
+                    const qint64 size = m_discoverySocket->readDatagram(
+                        datagram.data(), datagram.size(), &sender, &senderPort);
+                    if (size <= 0)
+                        continue;
+                    if (datagram.trimmed() != QByteArrayLiteral("CAMPSWAP_DISCOVER_V1"))
+                        continue;
+                    QJsonObject object;
+                    object.insert(QStringLiteral("service"), QStringLiteral("CampSwap"));
+                    object.insert(QStringLiteral("id"), m_instanceId);
+                    object.insert(QStringLiteral("port"), int(m_port));
+                    object.insert(QStringLiteral("name"), QHostInfo::localHostName());
+                    m_discoverySocket->writeDatagram(
+                        QJsonDocument(object).toJson(QJsonDocument::Compact),
+                        sender,
+                        senderPort);
+                }
+            });
+        }
+    }
     return true;
 }
 
@@ -277,6 +346,9 @@ QJsonObject MarketServer::dispatch(const QString &action,
 
     if (isStudentAction(action) && user.value(QStringLiteral("isAdmin")).toBool())
         return failResponse(QStringLiteral("管理员账号不参与交易"));
+
+    if (action == QStringLiteral("session"))
+        return okResponse();
 
     if (action == QStringLiteral("home")) {
         const ProductManager::PageResult result = m_products.listApproved(

@@ -1,6 +1,7 @@
 #include "appbackend.h"
 #include "database.h"
 #include "marketserver.h"
+#include "utils.h"
 
 #include <QCoreApplication>
 #include <QGuiApplication>
@@ -19,6 +20,7 @@ struct Options
     bool help = false;
     quint16 port = 8080;
     QString connectAddress;
+    QString dataDir;
 };
 
 void printUsage()
@@ -29,6 +31,7 @@ void printUsage()
                           "  服务端模式：./appCampSwap --server [--port 8080]\n"
                           "  客户端模式：./appCampSwap --connect <服务端IP>:<端口>\n"
                           "  示例：./appCampSwap --connect 192.168.1.20:8080\n"
+                          "  数据目录：./appCampSwap --data-dir <目录>（服务端/单机模式使用）\n"
                           "  也可在登录页点击“连接设置”在界面内切换单机/局域网模式。");
 }
 
@@ -55,6 +58,10 @@ Options parseOptions(int argc, char *argv[])
             options.connectAddress = QString::fromLocal8Bit(argv[++i]);
         } else if (arg.startsWith(QStringLiteral("--connect="))) {
             options.connectAddress = arg.mid(10);
+        } else if (arg == QStringLiteral("--data-dir") && i + 1 < argc) {
+            options.dataDir = QString::fromLocal8Bit(argv[++i]);
+        } else if (arg.startsWith(QStringLiteral("--data-dir="))) {
+            options.dataDir = arg.mid(11);
         }
     }
     return options;
@@ -90,6 +97,9 @@ int main(int argc, char *argv[])
         return 0;
     }
 
+    if (!options.dataDir.isEmpty())
+        Utils::setDataDir(options.dataDir);
+
     if (options.server) {
         QCoreApplication app(argc, argv);
         app.setOrganizationName(QStringLiteral("CQNU"));
@@ -112,6 +122,7 @@ int main(int argc, char *argv[])
 
         qInfo().noquote()
             << QStringLiteral("CampSwap 局域网服务端已启动，端口 %1").arg(server.port());
+        qInfo().noquote() << QStringLiteral("数据目录：%1").arg(Utils::dataDir());
         printServerAddresses(server.port());
         qInfo().noquote() << QStringLiteral("按 Ctrl+C 停止服务端");
         return app.exec();
@@ -124,28 +135,27 @@ int main(int argc, char *argv[])
 
     QQuickStyle::setStyle(QStringLiteral("Material"));
 
-    if (options.connectAddress.isEmpty()) {
+    AppBackend backend;
+    if (!options.connectAddress.isEmpty()) {
+        if (!backend.setRemoteServer(options.connectAddress)) {
+            qCritical().noquote()
+                << QStringLiteral("服务端地址无效：%1").arg(options.connectAddress);
+            return -1;
+        }
+    }
+
+    if (!backend.remoteMode()) {
         QString databaseError;
         if (!Database::instance().init(&databaseError)) {
             qCritical("Database initialization failed: %s",
                       qPrintable(databaseError));
             return -1;
         }
-    }
-
-    AppBackend backend;
-    if (!options.connectAddress.isEmpty()) {
-        backend.setRemoteServer(options.connectAddress);
-        if (!backend.remoteMode()) {
-            qCritical().noquote()
-                << QStringLiteral("服务端地址无效：%1").arg(options.connectAddress);
-            return -1;
-        }
-        qInfo().noquote()
-            << QStringLiteral("连接到局域网服务端：%1")
-                   .arg(backend.serverAddress());
-    } else {
         qInfo().noquote() << QStringLiteral("本地单机模式");
+    } else {
+        qInfo().noquote()
+            << QStringLiteral("已固定连接局域网服务端：%1")
+                   .arg(backend.serverAddress());
     }
 
     QQmlApplicationEngine engine;

@@ -108,7 +108,7 @@ Item {
 
                             Image {
                                 anchors.fill: parent
-                                source: modelData.imageUrl || ""
+                                source: modelData.thumbUrl || modelData.imageUrl || ""
                                 fillMode: Image.PreserveAspectCrop
                                 asynchronous: true
                                 visible: status === Image.Ready
@@ -116,7 +116,7 @@ Item {
 
                             Text {
                                 anchors.centerIn: parent
-                                text: modelData.imageUrl ? "" : (modelData.category || "商品")
+                                text: (modelData.thumbUrl || modelData.imageUrl) ? "" : (modelData.category || "商品")
                                 font.pixelSize: 12
                                 color: "#9bb1a3"
                             }

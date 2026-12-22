@@ -3,16 +3,22 @@
 #include "passwordrecovery.h"
 #include "utils.h"
 
+#include <QDir>
 #include <QEventLoop>
 #include <QFile>
+#include <QHostAddress>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QLocale>
+#include <QNetworkInterface>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QSettings>
 #include <QTimer>
+#include <QUdpSocket>
 #include <QUrl>
 #include <QVariant>
 
@@ -70,6 +76,17 @@ QString imageFileNameFromPath(const QString &path)
 AppBackend::AppBackend(QObject *parent)
     : QObject(parent)
 {
+    QSettings settings;
+    const QString saved =
+        settings.value(QStringLiteral("network/serverAddress")).toString();
+    if (!saved.isEmpty()) {
+        QString error;
+        const QString address = normalizeServerAddress(saved, &error);
+        if (!address.isEmpty()) {
+            m_serverAddress = address;
+            m_remoteMode = true;
+        }
+    }
 }
 
 bool AppBackend::loggedIn() const
@@ -157,16 +174,18 @@ QString AppBackend::serverAddress() const
     return m_serverAddress;
 }
 
-void AppBackend::setRemoteServer(const QString &serverAddress)
+bool AppBackend::setRemoteServer(const QString &serverAddress)
 {
     QString error;
     const QString address = normalizeServerAddress(serverAddress, &error);
     if (address.isEmpty())
-        return;
+        return false;
 
     m_serverAddress = address;
     m_remoteMode = true;
+    QSettings().setValue(QStringLiteral("network/serverAddress"), address);
     emit remoteModeChanged();
+    return true;
 }
 
 QVariantMap AppBackend::testServerConnection(const QString &serverAddress)
@@ -187,7 +206,7 @@ QVariantMap AppBackend::testServerConnection(const QString &serverAddress)
     timer.setSingleShot(true);
     QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
     QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
-    timer.start(4000);
+    timer.start(6000);
     loop.exec();
 
     if (!reply->isFinished()) {
@@ -230,6 +249,139 @@ QVariantMap AppBackend::testServerConnection(const QString &serverAddress)
             {QStringLiteral("address"), address}};
 }
 
+QVariantMap AppBackend::discoverServers()
+{
+    QUdpSocket socket;
+    if (!socket.bind(QHostAddress::AnyIPv4, 0, QUdpSocket::ShareAddress)) {
+        return {{QStringLiteral("ok"), false},
+                {QStringLiteral("message"),
+                 QStringLiteral("无法搜索局域网服务端：%1")
+                     .arg(socket.errorString())}};
+    }
+
+    const QByteArray probe = QByteArrayLiteral("CAMPSWAP_DISCOVER_V1");
+    QList<QHostAddress> targets;
+    targets.append(QHostAddress(QHostAddress::Broadcast));
+    targets.append(QHostAddress(QHostAddress::LocalHost));
+    const QList<QNetworkInterface> interfaces = QNetworkInterface::allInterfaces();
+    for (const QNetworkInterface &iface : interfaces) {
+        const auto flags = iface.flags();
+        if (!(flags & QNetworkInterface::IsUp)
+            || !(flags & QNetworkInterface::IsRunning)
+            || (flags & QNetworkInterface::IsLoopBack)) {
+            continue;
+        }
+        const QList<QNetworkAddressEntry> entries = iface.addressEntries();
+        for (const QNetworkAddressEntry &entry : entries) {
+            if (entry.ip().protocol() != QAbstractSocket::IPv4Protocol)
+                continue;
+            if (!entry.broadcast().isNull())
+                targets.append(entry.broadcast());
+        }
+    }
+    QList<QHostAddress> uniqueTargets;
+    for (const QHostAddress &target : targets) {
+        if (!uniqueTargets.contains(target))
+            uniqueTargets.append(target);
+    }
+    for (const QHostAddress &target : uniqueTargets)
+        socket.writeDatagram(probe, target, Utils::kDiscoveryPort);
+
+    struct DiscoveredServer
+    {
+        QString address;
+        QString name;
+        bool loopback = false;
+    };
+    QList<DiscoveredServer> servers;
+    QHash<QString, int> serverIndex;
+    QEventLoop loop;
+    QTimer timer;
+    timer.setSingleShot(true);
+    QObject::connect(&socket, &QUdpSocket::readyRead, &loop, [&]() {
+        while (socket.hasPendingDatagrams()) {
+            QByteArray datagram;
+            datagram.resize(int(socket.pendingDatagramSize()));
+            QHostAddress sender;
+            quint16 senderPort = 0;
+            const qint64 size = socket.readDatagram(
+                datagram.data(), datagram.size(), &sender, &senderPort);
+            if (size <= 0)
+                continue;
+
+            QJsonParseError parseError;
+            const QJsonDocument document =
+                QJsonDocument::fromJson(datagram, &parseError);
+            if (parseError.error != QJsonParseError::NoError
+                || !document.isObject()) {
+                continue;
+            }
+            const QJsonObject object = document.object();
+            if (object.value(QStringLiteral("service")).toString()
+                != QStringLiteral("CampSwap")) {
+                continue;
+            }
+            const int port = object.value(QStringLiteral("port")).toInt(0);
+            if (port < 1 || port > 65535)
+                continue;
+
+            QString host = sender.toString();
+            if (host.startsWith(QStringLiteral("::ffff:")))
+                host = host.mid(7);
+            if (host.contains(QLatin1Char(':')))
+                host = QStringLiteral("[%1]").arg(host);
+            const QString address =
+                QStringLiteral("%1:%2").arg(host).arg(port);
+            const QString instanceId =
+                object.value(QStringLiteral("id")).toString();
+            const QString serverName =
+                object.value(QStringLiteral("name")).toString();
+            const bool loopback = host == QStringLiteral("127.0.0.1")
+                                  || host == QStringLiteral("[::1]");
+            const QString key = instanceId.isEmpty()
+                                    ? QStringLiteral("legacy:%1:%2")
+                                          .arg(serverName)
+                                          .arg(port)
+                                    : QStringLiteral("id:%1").arg(instanceId);
+            const auto existing = serverIndex.constFind(key);
+            if (existing == serverIndex.constEnd()) {
+                serverIndex.insert(key, servers.size());
+                servers.append(DiscoveredServer{address, serverName, loopback});
+            } else if (loopback && !servers.at(existing.value()).loopback) {
+                // The same server can answer via loopback and LAN interfaces.
+                // Prefer loopback so same-machine clients always have a route.
+                DiscoveredServer &entry = servers[existing.value()];
+                entry.address = address;
+                entry.loopback = true;
+            }
+        }
+    });
+    QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+    timer.start(1500);
+    loop.exec();
+
+    if (servers.isEmpty()) {
+        return {{QStringLiteral("ok"), false},
+                {QStringLiteral("message"),
+                 QStringLiteral("未发现局域网服务端，请确认服务端已启动且防火墙放行 UDP %1")
+                     .arg(Utils::kDiscoveryPort)}};
+    }
+
+    QStringList serverAddresses;
+    for (const DiscoveredServer &server : servers)
+        serverAddresses.append(server.address);
+    const QString address = servers.first().address;
+    QString message = QStringLiteral("发现 %1 台服务端，已填入 %2")
+                          .arg(servers.size())
+                          .arg(address);
+    if (!servers.first().name.isEmpty())
+        message += QStringLiteral("（%1）").arg(servers.first().name);
+    return {{QStringLiteral("ok"), true},
+            {QStringLiteral("message"), message},
+            {QStringLiteral("address"), address},
+            {QStringLiteral("servers"), serverAddresses}};
+}
+
 bool AppBackend::connectToServer(const QString &serverAddress)
 {
     QString error;
@@ -251,16 +403,43 @@ bool AppBackend::connectToServer(const QString &serverAddress)
     }
 
     if (m_remoteMode && !m_token.isEmpty()) {
+        m_serverAddress = address;
         bool ok = false;
         QString messageText;
-        rpcCall(QStringLiteral("logout"), {}, &ok, &messageText, nullptr, 2000);
+        bool authExpired = false;
+        rpcCall(QStringLiteral("session"),
+                {},
+                &ok,
+                &messageText,
+                &authExpired,
+                5000);
+        if (ok) {
+            QSettings().setValue(QStringLiteral("network/serverAddress"), address);
+            emit remoteModeChanged();
+            emit message(true,
+                         QStringLiteral("服务器地址已更新为 %1，登录状态保持")
+                             .arg(address));
+            return true;
+        }
+        m_token.clear();
+        if (loggedIn() || !m_currentUser.isEmpty())
+            clearSession();
+        m_remoteMode = true;
+        QSettings().setValue(QStringLiteral("network/serverAddress"), address);
+        emit remoteModeChanged();
+        emit message(true,
+                     QStringLiteral("已连接到局域网服务器：%1，请重新登录")
+                         .arg(address));
+        return true;
     }
+
     m_token.clear();
     if (loggedIn() || !m_currentUser.isEmpty())
         clearSession();
 
     m_serverAddress = address;
     m_remoteMode = true;
+    QSettings().setValue(QStringLiteral("network/serverAddress"), address);
     emit remoteModeChanged();
     emit message(true, QStringLiteral("已连接到局域网服务器：%1").arg(address));
     return true;
@@ -291,6 +470,7 @@ bool AppBackend::useLocalMode()
 
     m_remoteMode = false;
     m_serverAddress.clear();
+    QSettings().remove(QStringLiteral("network/serverAddress"));
     emit remoteModeChanged();
     emit message(true, QStringLiteral("已切换到单机模式"));
     return true;
@@ -967,65 +1147,107 @@ QVariantMap AppBackend::rpcCall(const QString &action,
     if (authExpired)
         *authExpired = false;
 
-    QJsonObject root;
-    root.insert(QStringLiteral("action"), action);
-    root.insert(QStringLiteral("params"), QJsonObject::fromVariantMap(params));
-    root.insert(QStringLiteral("token"), m_token);
-
-    QNetworkRequest request(QUrl(m_serverAddress + QStringLiteral("/api/rpc")));
-    request.setHeader(QNetworkRequest::ContentTypeHeader,
-                      QStringLiteral("application/json"));
-
-    QNetworkReply *reply =
-        m_network.post(request, QJsonDocument(root).toJson(QJsonDocument::Compact));
-
-    QEventLoop loop;
-    QTimer timer;
-    timer.setSingleShot(true);
-    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
-    QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
-    timer.start(timeoutMs);
-    loop.exec();
-
-    if (!reply->isFinished()) {
-        reply->abort();
-        reply->deleteLater();
-        if (message)
-            *message = QStringLiteral("连接服务器超时，请检查服务端地址和网络");
-        return {};
+    if (timeoutMs <= 0) {
+        const bool upload = action == QStringLiteral("publishProduct")
+                            || action == QStringLiteral("updateProduct");
+        timeoutMs = upload ? 60000 : 20000;
     }
 
-    const QByteArray data = reply->readAll();
-    const QNetworkReply::NetworkError networkError = reply->error();
-    const QString networkErrorText = reply->errorString();
-    reply->deleteLater();
+    const bool retryable =
+        action == QStringLiteral("ping")
+        || action == QStringLiteral("login")
+        || action == QStringLiteral("logout")
+        || action == QStringLiteral("home")
+        || action == QStringLiteral("productDetail")
+        || action == QStringLiteral("myProducts")
+        || action == QStringLiteral("myOrders")
+        || action == QStringLiteral("adminData")
+        || action == QStringLiteral("adminUsers")
+        || action == QStringLiteral("stats")
+        || action == QStringLiteral("passwordResetStatus");
+    const int attempts = retryable ? 2 : 1;
 
-    if (networkError != QNetworkReply::NoError) {
-        if (message) {
-            *message = QStringLiteral("无法连接服务器：%1").arg(networkErrorText);
+    QByteArray requestBody;
+    {
+        QJsonObject root;
+        root.insert(QStringLiteral("action"), action);
+        root.insert(QStringLiteral("params"), QJsonObject::fromVariantMap(params));
+        root.insert(QStringLiteral("token"), m_token);
+        requestBody = QJsonDocument(root).toJson(QJsonDocument::Compact);
+    }
+
+    for (int attempt = 0; attempt < attempts; ++attempt) {
+        QNetworkRequest request(QUrl(m_serverAddress + QStringLiteral("/api/rpc")));
+        request.setHeader(QNetworkRequest::ContentTypeHeader,
+                          QStringLiteral("application/json"));
+
+        QNetworkReply *reply = m_network.post(request, requestBody);
+
+        QEventLoop loop;
+        QTimer timer;
+        timer.setSingleShot(true);
+        bool timedOut = false;
+        QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+        QObject::connect(&timer, &QTimer::timeout, &loop, [&]() {
+            timedOut = true;
+            loop.quit();
+        });
+        timer.start(timeoutMs);
+        loop.exec();
+
+        if (!reply->isFinished()) {
+            reply->abort();
+            reply->deleteLater();
+            if (attempt + 1 < attempts)
+                continue;
+            if (message)
+                *message = timedOut
+                               ? QStringLiteral("连接服务器超时，请检查服务端地址和网络")
+                               : QStringLiteral("连接服务器失败，请重试");
+            return {};
         }
-        return {};
-    }
 
-    QJsonParseError parseError;
-    const QJsonDocument document = QJsonDocument::fromJson(data, &parseError);
-    if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+        const QByteArray data = reply->readAll();
+        const QNetworkReply::NetworkError networkError = reply->error();
+        const QString networkErrorText = reply->errorString();
+        reply->deleteLater();
+
+        if (networkError != QNetworkReply::NoError) {
+            const bool transient =
+                networkError == QNetworkReply::RemoteHostClosedError
+                || networkError == QNetworkReply::ConnectionRefusedError
+                || networkError == QNetworkReply::TemporaryNetworkFailureError
+                || networkError == QNetworkReply::NetworkSessionFailedError
+                || networkError == QNetworkReply::UnknownNetworkError;
+            if (transient && attempt + 1 < attempts)
+                continue;
+            if (message)
+                *message = QStringLiteral("无法连接服务器：%1").arg(networkErrorText);
+            return {};
+        }
+
+        QJsonParseError parseError;
+        const QJsonDocument document = QJsonDocument::fromJson(data, &parseError);
+        if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
+            if (message)
+                *message = QStringLiteral("服务器返回数据格式错误");
+            return {};
+        }
+
+        const QVariantMap response = document.object().toVariantMap();
+        const bool success = response.value(QStringLiteral("ok")).toBool();
+        if (ok)
+            *ok = success;
         if (message)
-            *message = QStringLiteral("服务器返回数据格式错误");
-        return {};
+            *message = response.value(QStringLiteral("message")).toString();
+        if (!success && authExpired) {
+            *authExpired =
+                response.value(QStringLiteral("authExpired")).toBool();
+        }
+        return response;
     }
 
-    const QVariantMap response = document.object().toVariantMap();
-    const bool success = response.value(QStringLiteral("ok")).toBool();
-    if (ok)
-        *ok = success;
-    if (message)
-        *message = response.value(QStringLiteral("message")).toString();
-    if (!success && authExpired) {
-        *authExpired =
-            response.value(QStringLiteral("authExpired")).toBool();
-    }
-    return response;
+    return {};
 }
 
 bool AppBackend::remoteMutation(const QString &action, const QVariantMap &params)
@@ -1066,20 +1288,31 @@ bool AppBackend::appendImagePayload(QVariantMap &params,
             *error = QStringLiteral("图片文件不存在");
         return false;
     }
-    if (info.size() > 20 * 1024 * 1024) {
-        if (error)
-            *error = QStringLiteral("图片文件过大，最大支持 20MB");
+
+    const QString tempDir =
+        QDir(QDir::tempPath()).filePath(QStringLiteral("CampSwapUploads"));
+    QString compressedPath;
+    qint64 originalSize = 0;
+    qint64 storedSize = 0;
+    if (!Utils::compressImage(localPath,
+                              tempDir,
+                              &compressedPath,
+                              &originalSize,
+                              &storedSize,
+                              error)) {
         return false;
     }
 
-    QFile file(localPath);
+    QFile file(compressedPath);
     if (!file.open(QIODevice::ReadOnly)) {
+        Utils::removeStoredImage(compressedPath);
         if (error)
-            *error = QStringLiteral("无法读取图片文件");
+            *error = QStringLiteral("无法读取压缩后的图片");
         return false;
     }
     const QByteArray data = file.readAll();
     file.close();
+    Utils::removeStoredImage(compressedPath);
 
     params.insert(QStringLiteral("imageBase64"),
                   QString::fromLatin1(data.toBase64()));
@@ -1101,18 +1334,22 @@ void AppBackend::resolveRemoteImage(QVariantMap &product) const
 
     if (path.isEmpty()) {
         product.insert(QStringLiteral("imageUrl"), QString());
+        product.insert(QStringLiteral("thumbUrl"), QString());
         return;
     }
 
     const QString fileName = imageFileNameFromPath(path);
     if (fileName.isEmpty()) {
         product.insert(QStringLiteral("imageUrl"), QString());
+        product.insert(QStringLiteral("thumbUrl"), QString());
         return;
     }
 
+    const QString encoded = QString::fromLatin1(QUrl::toPercentEncoding(fileName));
     product.insert(QStringLiteral("imageUrl"),
-                   m_serverAddress + QStringLiteral("/api/image/")
-                       + QString::fromLatin1(QUrl::toPercentEncoding(fileName)));
+                   m_serverAddress + QStringLiteral("/api/image/") + encoded);
+    product.insert(QStringLiteral("thumbUrl"),
+                   m_serverAddress + QStringLiteral("/api/thumb/") + encoded);
 }
 
 QVariantList AppBackend::resolveRemoteImages(QVariantList products) const

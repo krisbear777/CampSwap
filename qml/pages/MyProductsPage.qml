@@ -116,7 +116,7 @@ Item {
 
                             Image {
                                 anchors.fill: parent
-                                source: modelData.imageUrl || ""
+                                source: modelData.thumbUrl || modelData.imageUrl || ""
                                 fillMode: Image.PreserveAspectCrop
                                 asynchronous: true
                                 visible: status === Image.Ready
@@ -124,7 +124,7 @@ Item {
 
                             Text {
                                 anchors.centerIn: parent
-                                text: modelData.imageUrl ? "" : (modelData.category || "闲置")
+                                text: (modelData.thumbUrl || modelData.imageUrl) ? "" : (modelData.category || "闲置")
                                 font.pixelSize: 13
                                 color: "#9bb1a3"
                             }
@@ -349,7 +349,7 @@ Item {
                         anchors.fill: parent
                         source: editDialog.newImage.length > 0
                                 ? editDialog.newImage
-                                : (editDialog.item.imageUrl || "")
+                                : (editDialog.item.thumbUrl || editDialog.item.imageUrl || "")
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: true
                         visible: status === Image.Ready

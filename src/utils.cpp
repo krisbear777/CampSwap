@@ -116,10 +116,92 @@ QString orderStatusText(int status)
     }
 }
 
+namespace {
+constexpr int kMaxImageEdge = 1280;
+constexpr int kThumbnailEdge = 360;
+constexpr qint64 kMaxStoredImageBytes = 512 * 1024;
+
+QString &dataDirOverride()
+{
+    static QString path;
+    return path;
+}
+
+QByteArray encodeJpeg(const QImage &image, int quality, QString *error)
+{
+    QImage opaque(image.size(), QImage::Format_RGB32);
+    opaque.fill(Qt::white);
+    QPainter painter(&opaque);
+    painter.drawImage(0, 0, image);
+    painter.end();
+
+    QByteArray bytes;
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::WriteOnly);
+    QImageWriter writer(&buffer, "jpg");
+    writer.setQuality(quality);
+    if (!writer.write(opaque)) {
+        if (error)
+            *error = QStringLiteral("图片压缩失败：%1").arg(writer.errorString());
+        return {};
+    }
+    buffer.close();
+    return bytes;
+}
+
+bool writeFile(const QString &path, const QByteArray &data, QString *error)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        if (error)
+            *error = QStringLiteral("无法保存图片");
+        return false;
+    }
+    const qint64 written = file.write(data);
+    file.close();
+    if (written != data.size()) {
+        QFile::remove(path);
+        if (error)
+            *error = QStringLiteral("图片保存不完整");
+        return false;
+    }
+    return true;
+}
+
+bool writeThumbnail(const QImage &image, const QString &imagePath, QString *error)
+{
+    const QString thumbPath = thumbnailPathForImage(imagePath);
+    if (thumbPath.isEmpty())
+        return false;
+
+    QImage thumb = image;
+    if (thumb.width() > kThumbnailEdge || thumb.height() > kThumbnailEdge) {
+        thumb = thumb.scaled(kThumbnailEdge,
+                             kThumbnailEdge,
+                             Qt::KeepAspectRatio,
+                             Qt::SmoothTransformation);
+    }
+    const QByteArray bytes = encodeJpeg(thumb, 80, error);
+    if (bytes.isEmpty())
+        return false;
+    return writeFile(thumbPath, bytes, error);
+}
+}
+
 QString dataDir()
 {
+    if (!dataDirOverride().isEmpty())
+        return dataDirOverride();
     const QString path = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     return path.isEmpty() ? QDir::currentPath() + QStringLiteral("/data") : path;
+}
+
+void setDataDir(const QString &path)
+{
+    const QString trimmed = path.trimmed();
+    dataDirOverride() = trimmed.isEmpty()
+                            ? QString()
+                            : QDir::cleanPath(QFileInfo(trimmed).absoluteFilePath());
 }
 
 QString imagesDir()
@@ -152,13 +234,74 @@ QString fromFileUrl(const QString &path)
     return path;
 }
 
+QString resolveStoredImagePath(const QString &path)
+{
+    const QString local = fromFileUrl(path).trimmed();
+    if (local.isEmpty())
+        return {};
+    if (QFileInfo(local).isRelative())
+        return QDir(imagesDir()).filePath(local);
+    if (QFileInfo::exists(local))
+        return local;
+    // Data copied from another machine may still contain the old absolute path.
+    const QString fileName = QFileInfo(local).fileName();
+    if (!fileName.isEmpty())
+        return QDir(imagesDir()).filePath(fileName);
+    return local;
+}
+
+QString imageStoredName(const QString &path)
+{
+    const QString local = fromFileUrl(path).trimmed();
+    if (local.isEmpty())
+        return {};
+    return QFileInfo(local).fileName();
+}
+
+QString thumbnailPathForImage(const QString &imagePath)
+{
+    const QString resolved = resolveStoredImagePath(imagePath);
+    if (resolved.isEmpty())
+        return {};
+    const QFileInfo info(resolved);
+    if (info.completeBaseName().endsWith(QStringLiteral("_thumb")))
+        return resolved;
+    return info.dir().filePath(info.completeBaseName() + QStringLiteral("_thumb.jpg"));
+}
+
+QString ensureThumbnail(const QString &imagePath, QString *error)
+{
+    const QString resolved = resolveStoredImagePath(imagePath);
+    if (resolved.isEmpty() || !QFileInfo::exists(resolved))
+        return {};
+    const QString thumbPath = thumbnailPathForImage(resolved);
+    if (!thumbPath.isEmpty() && QFileInfo::exists(thumbPath)
+        && QFileInfo(thumbPath).size() > 0) {
+        return thumbPath;
+    }
+
+    QImageReader reader(resolved);
+    reader.setAutoTransform(true);
+    const QImage image = reader.read();
+    if (image.isNull()) {
+        if (error)
+            *error = QStringLiteral("无法读取图片：%1").arg(reader.errorString());
+        return {};
+    }
+    if (!writeThumbnail(image, resolved, error))
+        return {};
+    return thumbPath;
+}
+
 void removeStoredImage(const QString &path)
 {
-    if (path.isEmpty())
+    const QString local = resolveStoredImagePath(path);
+    if (local.isEmpty())
         return;
-    const QString local = fromFileUrl(path);
-    if (QFileInfo::exists(local))
-        QFile::remove(local);
+    QFile::remove(local);
+    const QString thumb = thumbnailPathForImage(local);
+    if (!thumb.isEmpty() && thumb != local)
+        QFile::remove(thumb);
 }
 
 bool compressImage(const QString &sourcePath,
@@ -201,54 +344,30 @@ bool compressImage(const QString &sourcePath,
 
     const QString destPath = dir.filePath(QUuid::createUuid().toString(QUuid::WithoutBraces)
                                           + QStringLiteral(".jpg"));
-    const qint64 targetBytes = qMax<qint64>(1, sourceBytes / 2);
 
     int quality = 85;
-    double scale = 1.0;
+    const int longestEdge = qMax(image.width(), image.height());
+    double scale = longestEdge > kMaxImageEdge
+                       ? double(kMaxImageEdge) / double(longestEdge)
+                       : 1.0;
     QByteArray best;
-    bool stored = false;
 
-    for (int attempt = 0; attempt < 18; ++attempt) {
+    for (int attempt = 0; attempt < 12; ++attempt) {
         QImage frame = image;
-        if (scale < 1.0) {
+        if (scale < 0.999) {
             const QSize size(qMax(1, int(image.width() * scale)),
                              qMax(1, int(image.height() * scale)));
             frame = image.scaled(size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
         }
 
-        QImage opaque(frame.size(), QImage::Format_RGB32);
-        opaque.fill(Qt::white);
-        QPainter painter(&opaque);
-        painter.drawImage(0, 0, frame);
-        painter.end();
-
-        QByteArray bytes;
-        QBuffer buffer(&bytes);
-        buffer.open(QIODevice::WriteOnly);
-        QImageWriter writer(&buffer, "jpg");
-        writer.setQuality(quality);
-        if (!writer.write(opaque)) {
-            if (error)
-                *error = QStringLiteral("图片压缩失败：%1").arg(writer.errorString());
+        const QByteArray bytes = encodeJpeg(frame, quality, error);
+        if (bytes.isEmpty())
             return false;
-        }
-        buffer.close();
-
         best = bytes;
-        if (bytes.size() <= targetBytes) {
-            QFile file(destPath);
-            if (!file.open(QIODevice::WriteOnly)) {
-                if (error)
-                    *error = QStringLiteral("无法保存图片");
-                return false;
-            }
-            file.write(best);
-            file.close();
-            stored = true;
+        if (bytes.size() <= kMaxStoredImageBytes)
             break;
-        }
 
-        if (quality > 55) {
+        if (quality > 60) {
             quality -= 10;
         } else {
             scale *= 0.8;
@@ -257,21 +376,15 @@ bool compressImage(const QString &sourcePath,
             break;
     }
 
-    if (!stored) {
-        if (best.isEmpty()) {
-            if (error)
-                *error = QStringLiteral("图片压缩失败");
-            return false;
-        }
-        QFile file(destPath);
-        if (!file.open(QIODevice::WriteOnly)) {
-            if (error)
-                *error = QStringLiteral("无法保存图片");
-            return false;
-        }
-        file.write(best);
-        file.close();
+    if (best.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("图片压缩失败");
+        return false;
     }
+    if (!writeFile(destPath, best, error))
+        return false;
+
+    writeThumbnail(image, destPath, nullptr);
 
     if (storedPath)
         *storedPath = destPath;

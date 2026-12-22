@@ -46,8 +46,14 @@ QVariantMap productRowToMap(const QSqlQuery &query)
     map.insert(QStringLiteral("priceText"), Utils::formatPrice(price));
     map.insert(QStringLiteral("category"), query.value(3).toString());
     map.insert(QStringLiteral("description"), query.value(4).toString());
-    map.insert(QStringLiteral("imagePath"), query.value(5).toString());
-    map.insert(QStringLiteral("imageUrl"), Utils::toFileUrl(query.value(5).toString()));
+    const QString imagePath =
+        Utils::resolveStoredImagePath(query.value(5).toString());
+    map.insert(QStringLiteral("imagePath"), imagePath);
+    map.insert(QStringLiteral("imageUrl"), Utils::toFileUrl(imagePath));
+    map.insert(QStringLiteral("thumbUrl"),
+               imagePath.isEmpty()
+                   ? QString()
+                   : Utils::toFileUrl(Utils::thumbnailPathForImage(imagePath)));
     map.insert(QStringLiteral("originalSize"), query.value(6).toLongLong());
     map.insert(QStringLiteral("storedSize"), query.value(7).toLongLong());
     map.insert(QStringLiteral("sellerId"), query.value(8).toString());
@@ -158,7 +164,7 @@ bool ProductManager::addProduct(const QString &sellerId,
     insert.addBindValue(price);
     insert.addBindValue(category);
     insert.addBindValue(Utils::nonNullText(description.trimmed()));
-    insert.addBindValue(Utils::nonNullText(storedPath));
+    insert.addBindValue(Utils::nonNullText(Utils::imageStoredName(storedPath)));
     insert.addBindValue(originalSize);
     insert.addBindValue(storedSize);
     insert.addBindValue(sellerId);
@@ -205,7 +211,8 @@ bool ProductManager::updateProduct(int productId,
     if (!validateProduct(title, price, category, description, error))
         return false;
 
-    QString storedPath = oldImage;
+    QString storedPath;
+    QString imageDbValue = Utils::imageStoredName(oldImage);
     qint64 originalSize = 0;
     qint64 storedSize = 0;
     if (!imageSource.trimmed().isEmpty()) {
@@ -217,8 +224,9 @@ bool ProductManager::updateProduct(int productId,
                                   error)) {
             return false;
         }
+        imageDbValue = Utils::imageStoredName(storedPath);
     } else if (!oldImage.isEmpty()) {
-        QFileInfo info(oldImage);
+        const QFileInfo info(Utils::resolveStoredImagePath(oldImage));
         originalSize = info.exists() ? info.size() : 0;
         storedSize = originalSize;
     }
@@ -232,7 +240,7 @@ bool ProductManager::updateProduct(int productId,
     update.addBindValue(price);
     update.addBindValue(category);
     update.addBindValue(Utils::nonNullText(description.trimmed()));
-    update.addBindValue(Utils::nonNullText(storedPath));
+    update.addBindValue(Utils::nonNullText(imageDbValue));
     update.addBindValue(originalSize);
     update.addBindValue(storedSize);
     update.addBindValue(ProductStatus::Pending);
@@ -240,14 +248,14 @@ bool ProductManager::updateProduct(int productId,
     update.addBindValue(productId);
     update.addBindValue(sellerId);
     if (!update.exec()) {
-        if (storedPath != oldImage)
+        if (!storedPath.isEmpty())
             Utils::removeStoredImage(storedPath);
         if (error)
             *error = QStringLiteral("保存失败：%1").arg(update.lastError().text());
         return false;
     }
 
-    if (storedPath != oldImage)
+    if (!storedPath.isEmpty() && !oldImage.isEmpty())
         Utils::removeStoredImage(oldImage);
     return true;
 }

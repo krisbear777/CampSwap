@@ -9,6 +9,7 @@
 #include <QJsonObject>
 #include <QObject>
 #include <QTcpServer>
+#include <QUdpSocket>
 #include <QtHttpServer/QHttpServer>
 
 class MarketServer : public QObject
@@ -29,6 +30,7 @@ private:
 
     QHttpServer m_http;
     QTcpServer m_tcpServer;
+    QUdpSocket *m_discoverySocket = nullptr;
     AuthManager m_auth;
     ProductManager m_products;
     OrderManager m_orders;
@@ -38,5 +40,6 @@ private:
         QString salt;
     };
     QHash<QString, Session> m_sessions;
+    QString m_instanceId;
     quint16 m_port = 0;
 };

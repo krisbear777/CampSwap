@@ -53,8 +53,9 @@ public:
     bool remoteMode() const;
     QString serverAddress() const;
 
-    void setRemoteServer(const QString &serverAddress);
+    bool setRemoteServer(const QString &serverAddress);
     Q_INVOKABLE QVariantMap testServerConnection(const QString &serverAddress);
+    Q_INVOKABLE QVariantMap discoverServers();
     Q_INVOKABLE bool connectToServer(const QString &serverAddress);
     Q_INVOKABLE bool useLocalMode();
 
@@ -141,7 +142,7 @@ private:
                         bool *ok,
                         QString *message,
                         bool *authExpired = nullptr,
-                        int timeoutMs = 10000);
+                        int timeoutMs = -1);
     bool remoteMutation(const QString &action, const QVariantMap &params);
     QVariantMap recoveryRpc(const QString &action, const QVariantMap &params);
     bool appendImagePayload(QVariantMap &params,

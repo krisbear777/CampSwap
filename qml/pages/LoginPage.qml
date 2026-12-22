@@ -225,32 +225,68 @@ Item {
                 }
 
                 Rectangle {
+                    id: connectionBar
                     Layout.fillWidth: true
                     Layout.topMargin: 4
-                    implicitHeight: modeHint.implicitHeight + 16
+                    Layout.preferredHeight: Math.max(46, connectionRow.implicitHeight + 16)
                     radius: 10
                     color: "#f4f8f5"
+                    border.color: "#e1ebe5"
+                    border.width: 1
+                    clip: true
 
                     RowLayout {
-                        anchors.fill: parent
-                        anchors.margins: 8
+                        id: connectionRow
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 8
                         spacing: 8
 
-                        Text {
-                            id: modeHint
-                            Layout.fillWidth: true
-                            text: backend.remoteMode
-                                  ? "局域网服务器：" + backend.serverAddress
-                                  : "单机模式 · 请在注册账号的设备上登录或找回密码"
-                            font.pixelSize: 11
-                            color: "#72837a"
-                            wrapMode: Text.WordWrap
-                            verticalAlignment: Text.AlignVCenter
+                        Rectangle {
+                            Layout.preferredWidth: 8
+                            Layout.preferredHeight: 8
+                            Layout.alignment: Qt.AlignVCenter
+                            radius: 4
+                            color: backend.remoteMode ? "#2f7d5a" : "#c2a26b"
                         }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.alignment: Qt.AlignVCenter
+                            spacing: 1
+
+                            Text {
+                                id: modeTitle
+                                Layout.fillWidth: true
+                                text: backend.remoteMode ? "局域网模式" : "单机模式"
+                                font.pixelSize: 12
+                                font.bold: true
+                                color: "#2d4a3b"
+                                elide: Text.ElideRight
+                            }
+                            Text {
+                                id: modeHint
+                                Layout.fillWidth: true
+                                text: backend.remoteMode
+                                      ? "服务器：" + backend.serverAddress
+                                      : "使用本机数据库，点击右侧切换连接方式"
+                                font.pixelSize: 10
+                                color: "#72837a"
+                                wrapMode: Text.NoWrap
+                                elide: Text.ElideMiddle
+                            }
+                        }
+
                         Button {
+                            id: connectionButton
+                            Layout.alignment: Qt.AlignVCenter
+                            Layout.preferredHeight: 32
                             text: "连接设置"
                             flat: true
-                            font.pixelSize: 11
+                            font.pixelSize: 12
+                            padding: 8
                             onClicked: serverSettings.open()
                         }
                     }

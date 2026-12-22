@@ -31,6 +31,18 @@ Dialog {
         feedback = result.message
     }
 
+    function discoverServer() {
+        if (busy)
+            return
+        busy = true
+        const result = backend.discoverServers()
+        busy = false
+        feedbackOk = result.ok
+        feedback = result.message
+        if (result.ok && result.address)
+            addressField.text = result.address
+    }
+
     function connectServer() {
         if (busy)
             return
@@ -85,7 +97,7 @@ Dialog {
 
         Text {
             Layout.fillWidth: true
-            text: "输入服务端电脑的局域网地址；端口未填写时默认使用 8080。"
+            text: "输入服务端电脑的局域网地址，或点击“搜索局域网服务器”自动发现；端口未填写时默认使用 8080。"
             font.pixelSize: 12
             color: "#4f6258"
             wrapMode: Text.Wrap
@@ -113,6 +125,12 @@ Dialog {
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
+            Button {
+                text: "搜索局域网服务器"
+                flat: true
+                enabled: !dialog.busy
+                onClicked: dialog.discoverServer()
+            }
             Button {
                 text: dialog.busy ? "请稍候..." : "测试连接"
                 flat: true
