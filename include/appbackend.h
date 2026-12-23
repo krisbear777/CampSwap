@@ -114,6 +114,7 @@ public:
     Q_INVOKABLE void refreshMyOrders();
     Q_INVOKABLE bool completeOrder(int orderId);
     Q_INVOKABLE bool cancelOrder(int orderId);
+    Q_INVOKABLE bool deleteOrder(int orderId);
 
     Q_INVOKABLE void refreshAdmin();
     Q_INVOKABLE void searchAdminUsers(const QString &keyword);
@@ -131,6 +132,8 @@ public:
     Q_INVOKABLE bool openConversation(const QString &peerId, int productId);
     Q_INVOKABLE void closeConversation();
     Q_INVOKABLE bool sendMessage(const QString &recipientId, const QString &content);
+    Q_INVOKABLE bool deleteMessage(int messageId);
+    Q_INVOKABLE bool deleteConversation(const QString &peerId, int throughId);
 
 signals:
     void sessionChanged();
@@ -168,6 +171,7 @@ private:
                         int timeoutMs = -1,
                         bool allowRetry = true);
     bool remoteMutation(const QString &action, const QVariantMap &params);
+    bool runRemoteMutation(const QString &action, const QVariantMap &params, QString *messageText);
     QVariantMap recoveryRpc(const QString &action, const QVariantMap &params);
     void resetMessagingState();
     void startMessagePolling();

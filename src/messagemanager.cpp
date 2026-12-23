@@ -108,31 +108,67 @@ bool MessageManager::sendMessage(const QString &senderId,
     return true;
 }
 
+bool MessageManager::deleteMessage(const QString &userId, int messageId, QString *error)
+{
+    QSqlQuery query(Database::instance().db());
+    query.prepare(QStringLiteral(
+        "INSERT OR IGNORE INTO deleted_messages(user_id, message_id) "
+        "SELECT :user, id FROM messages WHERE id = :id "
+        "AND (sender_id = :user OR receiver_id = :user)"));
+    query.bindValue(QStringLiteral(":user"), userId);
+    query.bindValue(QStringLiteral(":id"), messageId);
+    if (!query.exec() || query.numRowsAffected() == 0) {
+        if (error)
+            *error = QStringLiteral("删除失败，私信不存在或无权删除");
+        return false;
+    }
+    return true;
+}
+
+bool MessageManager::deleteConversation(const QString &userId, const QString &peerId,
+                                        int throughId, QString *error)
+{
+    // Keep messages that arrived while the confirmation dialog was open.
+    QSqlQuery query(Database::instance().db());
+    query.prepare(QStringLiteral(
+        "INSERT OR IGNORE INTO deleted_messages(user_id, message_id) "
+        "SELECT :user, id FROM messages WHERE id <= :throughId "
+        "AND ((sender_id = :user AND receiver_id = :peer) "
+        "  OR (sender_id = :peer AND receiver_id = :user))"));
+    query.bindValue(QStringLiteral(":user"), userId);
+    query.bindValue(QStringLiteral(":peer"), peerId);
+    query.bindValue(QStringLiteral(":throughId"), throughId);
+    if (!query.exec() || query.numRowsAffected() == 0) {
+        if (error)
+            *error = QStringLiteral("删除失败，会话不存在或已删除");
+        return false;
+    }
+    return true;
+}
+
 QVariantList MessageManager::conversations(const QString &userId) const
 {
     QVariantList list;
     QSqlQuery query(Database::instance().db());
     query.prepare(QStringLiteral(
         "WITH peers AS ("
-        "  SELECT CASE WHEN sender_id = ? THEN receiver_id ELSE sender_id END AS peer_id,"
-        "         id, sender_id, content, created_at"
-        "  FROM messages"
-        "  WHERE sender_id = ? OR receiver_id = ?"
+        "  SELECT CASE WHEN sender_id = :user THEN receiver_id ELSE sender_id END AS peer_id,"
+        "         id, sender_id, content, created_at, receiver_id = :user AND read_at = 0 AS unread"
+        "  FROM messages m"
+        "  WHERE (sender_id = :user OR receiver_id = :user)"
+        "    AND NOT EXISTS (SELECT 1 FROM deleted_messages d"
+        "                    WHERE d.user_id = :user AND d.message_id = m.id)"
         "), ranked AS ("
         "  SELECT peer_id, id, sender_id, content, created_at,"
+        "         SUM(unread) OVER (PARTITION BY peer_id) AS unread_count,"
         "         ROW_NUMBER() OVER (PARTITION BY peer_id ORDER BY id DESC) AS rn"
         "  FROM peers"
         ")"
-        " SELECT r.peer_id, u.name, r.content, r.sender_id, r.created_at,"
-        "  (SELECT COUNT(*) FROM messages m"
-        "    WHERE m.receiver_id = ? AND m.sender_id = r.peer_id AND m.read_at = 0)"
+        " SELECT r.peer_id, u.name, r.content, r.sender_id, r.created_at, r.unread_count, r.id"
         " FROM ranked r JOIN users u ON u.student_id = r.peer_id"
         " WHERE r.rn = 1"
         " ORDER BY r.id DESC"));
-    query.addBindValue(userId);
-    query.addBindValue(userId);
-    query.addBindValue(userId);
-    query.addBindValue(userId);
+    query.bindValue(QStringLiteral(":user"), userId);
     if (!query.exec())
         return list;
 
@@ -148,6 +184,7 @@ QVariantList MessageManager::conversations(const QString &userId) const
         map.insert(QStringLiteral("lastTimestamp"), createdAt);
         map.insert(QStringLiteral("lastTime"), formatMessageTime(createdAt));
         map.insert(QStringLiteral("unread"), query.value(5).toInt());
+        map.insert(QStringLiteral("lastMessageId"), query.value(6).toInt());
 
         const QVariantMap context = conversationContext(userId, peerId);
         map.insert(QStringLiteral("contextProductId"),
@@ -174,17 +211,17 @@ QVariantList MessageManager::messages(const QString &userId,
     query.prepare(QStringLiteral(
         "SELECT id, sender_id, receiver_id, content, created_at, read_at FROM ("
         "  SELECT id, sender_id, receiver_id, content, created_at, read_at"
-        "  FROM messages"
-        "  WHERE ((sender_id = ? AND receiver_id = ?)"
-        "      OR (sender_id = ? AND receiver_id = ?))"
-        "    AND id > ?"
+        "  FROM messages m"
+        "  WHERE ((sender_id = :user AND receiver_id = :peer)"
+        "      OR (sender_id = :peer AND receiver_id = :user))"
+        "    AND id > :afterId"
+        "    AND NOT EXISTS (SELECT 1 FROM deleted_messages d"
+        "                    WHERE d.user_id = :user AND d.message_id = m.id)"
         "  ORDER BY id DESC LIMIT 200"
         ") ORDER BY id ASC"));
-    query.addBindValue(userId);
-    query.addBindValue(peerId);
-    query.addBindValue(peerId);
-    query.addBindValue(userId);
-    query.addBindValue(qMax(0, afterId));
+    query.bindValue(QStringLiteral(":user"), userId);
+    query.bindValue(QStringLiteral(":peer"), peerId);
+    query.bindValue(QStringLiteral(":afterId"), qMax(0, afterId));
     if (!query.exec())
         return list;
 
@@ -213,7 +250,9 @@ int MessageManager::markRead(const QString &userId, const QString &peerId)
     QSqlQuery update(Database::instance().db());
     update.prepare(QStringLiteral(
         "UPDATE messages SET read_at = ? "
-        "WHERE receiver_id = ? AND sender_id = ? AND read_at = 0"));
+        "WHERE receiver_id = ? AND sender_id = ? AND read_at = 0 "
+        "AND NOT EXISTS (SELECT 1 FROM deleted_messages d "
+        "                WHERE d.user_id = messages.receiver_id AND d.message_id = messages.id)"));
     update.addBindValue(Utils::nowSeconds());
     update.addBindValue(userId);
     update.addBindValue(peerId);
@@ -226,7 +265,9 @@ int MessageManager::unreadCount(const QString &userId) const
 {
     QSqlQuery query(Database::instance().db());
     query.prepare(QStringLiteral(
-        "SELECT COUNT(*) FROM messages WHERE receiver_id = ? AND read_at = 0"));
+        "SELECT COUNT(*) FROM messages m WHERE receiver_id = ? AND read_at = 0 "
+        "AND NOT EXISTS (SELECT 1 FROM deleted_messages d "
+        "                WHERE d.user_id = m.receiver_id AND d.message_id = m.id)"));
     query.addBindValue(userId);
     if (!query.exec() || !query.next())
         return 0;

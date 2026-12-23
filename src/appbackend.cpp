@@ -1036,6 +1036,23 @@ bool AppBackend::cancelOrder(int orderId)
     return true;
 }
 
+bool AppBackend::deleteOrder(int orderId)
+{
+    QString result;
+    const bool ok = requireStudent(&result)
+        && (m_remoteMode
+                ? runRemoteMutation(QStringLiteral("deleteOrder"),
+                                    {{QStringLiteral("orderId"), orderId}}, &result)
+                : m_orders.deleteOrder(orderId, m_currentUserId, &result));
+    if (!ok) {
+        emit message(false, result);
+        return false;
+    }
+    reloadMyOrders();
+    emit message(true, QStringLiteral("订单已删除"));
+    return true;
+}
+
 void AppBackend::refreshAdmin()
 {
     if (!isAdmin())
@@ -1346,25 +1363,35 @@ QVariantMap AppBackend::rpcCall(const QString &action,
 
 bool AppBackend::remoteMutation(const QString &action, const QVariantMap &params)
 {
-    bool ok = false;
     QString messageText;
+    if (!runRemoteMutation(action, params, &messageText)) {
+        emit message(false, messageText);
+        return false;
+    }
+    notifyProductMutation();
+    emit message(true,
+                 messageText.isEmpty() ? QStringLiteral("操作成功") : messageText);
+    return true;
+}
+
+bool AppBackend::runRemoteMutation(const QString &action, const QVariantMap &params,
+                                   QString *messageText)
+{
+    bool ok = false;
     bool authExpired = false;
-    rpcCall(action, params, &ok, &messageText, &authExpired);
+    rpcCall(action, params, &ok, messageText, &authExpired);
 
     if (!ok) {
         if (authExpired) {
             m_token.clear();
             clearSession();
         }
-        emit message(false,
-                     messageText.isEmpty() ? QStringLiteral("操作失败")
-                                           : messageText);
+        if (*messageText == QStringLiteral("未知的请求类型"))
+            *messageText = QStringLiteral("当前服务端不支持此操作，请用新版程序重启服务端后重新登录");
+        else if (messageText->isEmpty())
+            *messageText = QStringLiteral("操作失败");
         return false;
     }
-
-    notifyProductMutation();
-    emit message(true,
-                 messageText.isEmpty() ? QStringLiteral("操作成功") : messageText);
     return true;
 }
 
@@ -1841,6 +1868,65 @@ bool AppBackend::sendMessage(const QString &recipientId, const QString &content)
     if (m_activePeerId == peerId)
         reloadActiveMessages(false);
     reloadConversations(false);
+    return true;
+}
+
+bool AppBackend::deleteMessage(int messageId)
+{
+    QString result;
+    const bool ok = requireStudent(&result)
+        && (m_remoteMode
+                ? runRemoteMutation(QStringLiteral("deleteMessage"),
+                                    {{QStringLiteral("messageId"), messageId}}, &result)
+                : m_messages.deleteMessage(m_currentUserId, messageId, &result));
+    if (!ok) {
+        emit message(false, result);
+        return false;
+    }
+
+    // Incremental polling only appends new messages, so remove the cached copy now.
+    const auto removed = m_activeMessages.removeIf([messageId](const QVariant &item) {
+        return item.toMap().value(QStringLiteral("id")).toInt() == messageId;
+    });
+    if (removed) {
+        if (m_activeMessages.isEmpty())
+            m_activeLastId = 0;
+        emit activeMessagesChanged();
+    }
+    reloadConversations(false);
+    emit message(true, QStringLiteral("私信已删除"));
+    return true;
+}
+
+bool AppBackend::deleteConversation(const QString &peerId, int throughId)
+{
+    if (m_remoteMode && throughId <= 0) {
+        emit message(false, QStringLiteral("服务端未提供最新消息编号，请更新并重启服务端后刷新私信"));
+        return false;
+    }
+    QString result;
+    const bool ok = requireStudent(&result)
+        && (m_remoteMode
+                ? runRemoteMutation(QStringLiteral("deleteConversation"),
+                                    {{QStringLiteral("peerId"), peerId},
+                                     {QStringLiteral("throughId"), throughId}}, &result)
+                : m_messages.deleteConversation(m_currentUserId, peerId, throughId, &result));
+    if (!ok) {
+        emit message(false, result);
+        return false;
+    }
+
+    if (m_activePeerId == peerId) {
+        m_activeMessages.removeIf([throughId](const QVariant &item) {
+            return item.toMap().value(QStringLiteral("id")).toInt() <= throughId;
+        });
+        if (m_activeMessages.isEmpty())
+            closeConversation();
+        else
+            emit activeMessagesChanged();
+    }
+    reloadConversations(false);
+    emit message(true, QStringLiteral("会话已删除"));
     return true;
 }
 

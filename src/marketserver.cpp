@@ -60,7 +60,10 @@ bool isStudentAction(const QString &action)
            || action == QStringLiteral("createOrder")
            || action == QStringLiteral("completeOrder")
            || action == QStringLiteral("cancelOrder")
+           || action == QStringLiteral("deleteOrder")
            || action == QStringLiteral("sendMessage")
+           || action == QStringLiteral("deleteMessage")
+           || action == QStringLiteral("deleteConversation")
            || action == QStringLiteral("conversations")
            || action == QStringLiteral("messages")
            || action == QStringLiteral("markConversationRead")
@@ -524,6 +527,13 @@ QJsonObject MarketServer::dispatch(const QString &action,
         return okResponse(QStringLiteral("订单已取消，商品恢复在售"));
     }
 
+    if (action == QStringLiteral("deleteOrder")) {
+        QString error;
+        if (!m_orders.deleteOrder(params.value(QStringLiteral("orderId")).toInt(), sessionId, &error))
+            return failResponse(error);
+        return okResponse(QStringLiteral("订单已删除"));
+    }
+
     if (action == QStringLiteral("sendMessage")) {
         int messageId = 0;
         QString error;
@@ -538,6 +548,24 @@ QJsonObject MarketServer::dispatch(const QString &action,
         QJsonObject response = okResponse(QStringLiteral("消息已发送"));
         response.insert(QStringLiteral("messageId"), messageId);
         return response;
+    }
+
+    if (action == QStringLiteral("deleteMessage")) {
+        QString error;
+        if (!m_messages.deleteMessage(sessionId, params.value(QStringLiteral("messageId")).toInt(),
+                                      &error))
+            return failResponse(error);
+        return okResponse(QStringLiteral("私信已删除"));
+    }
+
+    if (action == QStringLiteral("deleteConversation")) {
+        QString error;
+        if (!m_messages.deleteConversation(sessionId,
+                                           params.value(QStringLiteral("peerId")).toString(),
+                                           params.value(QStringLiteral("throughId")).toInt(),
+                                           &error))
+            return failResponse(error);
+        return okResponse(QStringLiteral("会话已删除"));
     }
 
     if (action == QStringLiteral("conversations")) {

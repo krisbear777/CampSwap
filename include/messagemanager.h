@@ -13,6 +13,9 @@ public:
                      const QString &clientId,
                      int *messageId,
                      QString *error);
+    bool deleteMessage(const QString &userId, int messageId, QString *error);
+    bool deleteConversation(const QString &userId, const QString &peerId,
+                            int throughId, QString *error);
 
     QVariantList conversations(const QString &userId) const;
     QVariantList messages(const QString &userId,

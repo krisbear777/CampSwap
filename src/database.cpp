@@ -133,6 +133,11 @@ bool Database::createSchema(QString *error)
             "FOREIGN KEY(seller_id) REFERENCES users(student_id)"
             ")"),
         QStringLiteral(
+            "CREATE TABLE IF NOT EXISTS deleted_orders ("
+            "user_id TEXT NOT NULL REFERENCES users(student_id) ON DELETE CASCADE,"
+            "order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,"
+            "PRIMARY KEY(user_id, order_id))"),
+        QStringLiteral(
             "CREATE TABLE IF NOT EXISTS conversation_contexts ("
             "user_a TEXT NOT NULL,"
             "user_b TEXT NOT NULL,"
@@ -155,6 +160,11 @@ bool Database::createSchema(QString *error)
             "FOREIGN KEY(sender_id) REFERENCES users(student_id) ON DELETE CASCADE,"
             "FOREIGN KEY(receiver_id) REFERENCES users(student_id) ON DELETE CASCADE"
             ")"),
+        QStringLiteral(
+            "CREATE TABLE IF NOT EXISTS deleted_messages ("
+            "user_id TEXT NOT NULL REFERENCES users(student_id) ON DELETE CASCADE,"
+            "message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,"
+            "PRIMARY KEY(user_id, message_id))"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_products_status ON products(status)"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_products_seller ON products(seller_id)"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_orders_buyer ON orders(buyer_id)"),

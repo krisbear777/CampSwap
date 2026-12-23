@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 Item {
@@ -92,7 +93,7 @@ Item {
 
                         delegate: Rectangle {
                             width: conversationList.width
-                            height: 88
+                            height: modelData.contextTitle ? 118 : 98
                             radius: 10
                             color: modelData.peerId === backend.activePeerId
                                    ? "#eaf5ee"
@@ -104,8 +105,22 @@ Item {
                                 id: convMouse
                                 anchors.fill: parent
                                 hoverEnabled: true
+                                acceptedButtons: Qt.LeftButton | Qt.RightButton
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: backend.openConversation(modelData.peerId, 0)
+                                onClicked: (mouse) => {
+                                    if (mouse.button === Qt.RightButton)
+                                        conversationMenu.popup()
+                                    else
+                                        backend.openConversation(modelData.peerId, 0)
+                                }
+                            }
+
+                            Menu {
+                                id: conversationMenu
+                                MenuItem {
+                                    text: "删除聊天"
+                                    onTriggered: deleteDialog.openForConversation(modelData)
+                                }
                             }
 
                             RowLayout {
@@ -186,6 +201,28 @@ Item {
                                         color: "#b56b1d"
                                         elide: Text.ElideRight
                                         maximumLineCount: 1
+                                    }
+
+                                    Button {
+                                        id: deleteChatButton
+                                        text: "删除聊天"
+                                        Accessible.description: "仅对自己生效，无法恢复"
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 28
+                                        Material.background: "#fcece9"
+                                        padding: 0
+                                        leftPadding: 0
+                                        rightPadding: 0
+                                        topInset: 0
+                                        bottomInset: 0
+                                        contentItem: Text {
+                                            text: deleteChatButton.text
+                                            font.pixelSize: 12
+                                            color: "#b33026"
+                                            horizontalAlignment: Text.AlignHCenter
+                                            verticalAlignment: Text.AlignVCenter
+                                        }
+                                        onClicked: deleteDialog.openForConversation(modelData)
                                     }
                                 }
                             }
@@ -419,12 +456,23 @@ Item {
                                         }
                                     }
 
-                                    Text {
+                                    RowLayout {
                                         Layout.alignment: modelData.isMine
                                                           ? Qt.AlignRight : Qt.AlignLeft
-                                        text: modelData.timeText || ""
-                                        font.pixelSize: 10
-                                        color: "#95a49c"
+                                        spacing: 4
+                                        Text {
+                                            text: modelData.timeText || ""
+                                            font.pixelSize: 10
+                                            color: "#95a49c"
+                                        }
+                                        ToolButton {
+                                            text: "删除"
+                                            font.pixelSize: 11
+                                            Material.foreground: "#b33026"
+                                            padding: 0
+                                            Layout.preferredHeight: 22
+                                            onClicked: deleteDialog.openForMessage(modelData.id)
+                                        }
                                     }
                                 }
                             }
@@ -489,6 +537,48 @@ Item {
                     }
                 }
             }
+        }
+    }
+
+    Dialog {
+        id: deleteDialog
+        property string peerId: ""
+        property string peerName: ""
+        property int messageId: 0
+
+        function openForMessage(id) {
+            peerId = ""
+            messageId = id
+            open()
+        }
+
+        function openForConversation(item) {
+            peerId = item.peerId
+            peerName = item.peerName || item.peerId
+            messageId = item.lastMessageId || 0
+            open()
+        }
+
+        title: peerId ? "删除聊天" : "删除私信"
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: 380
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onAccepted: {
+            if (peerId)
+                backend.deleteConversation(peerId, messageId)
+            else
+                backend.deleteMessage(messageId)
+        }
+
+        contentItem: Text {
+            text: (deleteDialog.peerId
+                   ? "确定删除与“" + deleteDialog.peerName + "”的全部聊天记录吗？"
+                   : "确定删除这条私信吗？") + "删除后无法恢复，不影响对方的聊天记录。"
+            textFormat: Text.PlainText
+            font.pixelSize: 14
+            color: "#40544a"
+            wrapMode: Text.Wrap
         }
     }
 }

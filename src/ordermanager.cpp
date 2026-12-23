@@ -214,6 +214,25 @@ bool OrderManager::cancelOrder(int orderId, const QString &userId, QString *erro
     return true;
 }
 
+bool OrderManager::deleteOrder(int orderId, const QString &userId, QString *error)
+{
+    QSqlQuery query(Database::instance().db());
+    query.prepare(QStringLiteral(
+        "INSERT OR IGNORE INTO deleted_orders(user_id, order_id) "
+        "SELECT :user, id FROM orders WHERE id = :id "
+        "AND (buyer_id = :user OR seller_id = :user) AND status IN (:completed, :cancelled)"));
+    query.bindValue(QStringLiteral(":user"), userId);
+    query.bindValue(QStringLiteral(":id"), orderId);
+    query.bindValue(QStringLiteral(":completed"), OrderStatus::Completed);
+    query.bindValue(QStringLiteral(":cancelled"), OrderStatus::Cancelled);
+    if (!query.exec() || query.numRowsAffected() == 0) {
+        if (error)
+            *error = QStringLiteral("删除失败，请确认订单未被删除且是本人已完成或已取消的订单");
+        return false;
+    }
+    return true;
+}
+
 QVariantList OrderManager::listForUser(const QString &userId) const
 {
     QVariantList list;
@@ -227,10 +246,11 @@ QVariantList OrderManager::listForUser(const QString &userId) const
         "JOIN products p ON p.id = o.product_id "
         "JOIN users bu ON bu.student_id = o.buyer_id "
         "JOIN users su ON su.student_id = o.seller_id "
-        "WHERE o.buyer_id = ? OR o.seller_id = ? "
+        "WHERE (o.buyer_id = :user OR o.seller_id = :user) "
+        "AND NOT EXISTS (SELECT 1 FROM deleted_orders d "
+        "                WHERE d.user_id = :user AND d.order_id = o.id) "
         "ORDER BY o.created_at DESC, o.id DESC"));
-    query.addBindValue(userId);
-    query.addBindValue(userId);
+    query.bindValue(QStringLiteral(":user"), userId);
     if (!query.exec())
         return list;
 
@@ -281,6 +301,8 @@ QVariantList OrderManager::listForUser(const QString &userId) const
                    isBuyer ? query.value(14).toString() : query.value(12).toString());
         map.insert(QStringLiteral("canComplete"), isBuyer && ongoing);
         map.insert(QStringLiteral("canCancel"), ongoing);
+        map.insert(QStringLiteral("canDelete"),
+                   status == OrderStatus::Completed || status == OrderStatus::Cancelled);
         list.append(map);
     }
     return list;

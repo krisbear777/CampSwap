@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 Item {
@@ -239,11 +240,23 @@ Item {
                                         ? modelData.sellerId : modelData.buyerId,
                                     modelData.productId)
                             }
+                            Button {
+                                text: "删除订单"
+                                enabled: modelData.canDelete ?? (modelData.status === 1 || modelData.status === 2)
+                                Layout.preferredWidth: 118
+                                Layout.preferredHeight: 34
+                                Material.foreground: enabled ? "#b33026" : "#7b8c83"
+                                Material.background: enabled ? "#fcece9" : "#f2f5f3"
+                                topInset: 0
+                                bottomInset: 0
+                                onClicked: confirmDialog.openFor("delete", modelData)
+                            }
                             Text {
-                                visible: modelData.status !== 0
-                                text: "交易已结束"
+                                visible: modelData.status === 0
+                                text: "完成或取消后可删除"
+                                Layout.alignment: Qt.AlignHCenter
                                 font.pixelSize: 11
-                                color: "#95a49c"
+                                color: "#6d8076"
                             }
                         }
                     }
@@ -280,13 +293,15 @@ Item {
         function openFor(act, item) {
             action = act
             order = item
-            dialogTitle = act === "complete" ? "确认完成交易" : "取消订单"
+            dialogTitle = act === "complete" ? "确认完成交易"
+                        : act === "delete" ? "删除订单" : "取消订单"
             open()
         }
 
         title: dialogTitle
         modal: true
         anchors.centerIn: Overlay.overlay
+        width: 400
         standardButtons: Dialog.Ok | Dialog.Cancel
 
         onAccepted: {
@@ -294,12 +309,15 @@ Item {
                 backend.completeOrder(order.orderId)
             else if (action === "cancel")
                 backend.cancelOrder(order.orderId)
+            else if (action === "delete")
+                backend.deleteOrder(order.orderId)
         }
 
         contentItem: Text {
-            width: 380
             text: confirmDialog.action === "complete"
                   ? "请确认已与卖家完成线下当面交易并收到商品。确认后订单将完成，商品状态变为“已售出”。"
+                  : confirmDialog.action === "delete"
+                  ? "确定删除订单 #" + confirmDialog.order.orderId + " 吗？删除后无法恢复，不影响对方的订单记录。"
                   : "确定取消该预订单吗？取消后商品将恢复为“在售”。"
             font.pixelSize: 14
             color: "#40544a"
