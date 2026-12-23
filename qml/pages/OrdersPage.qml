@@ -5,6 +5,8 @@ import QtQuick.Layouts
 Item {
     id: page
 
+    signal chatRequested(string peerId, int productId)
+
     property var filteredOrders: []
 
     function rebuild() {
@@ -191,7 +193,8 @@ Item {
 
                             Text {
                                 Layout.fillWidth: true
-                                text: "对方：" + (modelData.counterpartName || "")
+                                text: (modelData.role === "buyer" ? "卖家：" : "买家：")
+                                      + (modelData.counterpartName || "")
                                       + "  ·  联系方式：" + (modelData.counterpartContact || "未填写")
                                 font.pixelSize: 12
                                 color: "#4f6258"
@@ -225,6 +228,16 @@ Item {
                                 Layout.preferredHeight: 34
                                 flat: true
                                 onClicked: confirmDialog.openFor("cancel", modelData)
+                            }
+                            Button {
+                                text: "私信对方"
+                                Layout.preferredWidth: 118
+                                Layout.preferredHeight: 34
+                                flat: true
+                                onClicked: page.chatRequested(
+                                    modelData.role === "buyer"
+                                        ? modelData.sellerId : modelData.buyerId,
+                                    modelData.productId)
                             }
                             Text {
                                 visible: modelData.status !== 0

@@ -2,6 +2,7 @@
 
 #include "adminmanager.h"
 #include "authmanager.h"
+#include "messagemanager.h"
 #include "ordermanager.h"
 #include "productmanager.h"
 
@@ -35,6 +36,7 @@ private:
     ProductManager m_products;
     OrderManager m_orders;
     AdminManager m_admin;
+    MessageManager m_messages;
     struct Session {
         QString studentId;
         QString salt;

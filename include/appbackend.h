@@ -2,12 +2,14 @@
 
 #include "adminmanager.h"
 #include "authmanager.h"
+#include "messagemanager.h"
 #include "ordermanager.h"
 #include "productmanager.h"
 
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QStringList>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -31,6 +33,12 @@ class AppBackend : public QObject
     Q_PROPERTY(QStringList sortOptions READ sortOptions CONSTANT)
     Q_PROPERTY(bool remoteMode READ remoteMode NOTIFY remoteModeChanged)
     Q_PROPERTY(QString serverAddress READ serverAddress NOTIFY remoteModeChanged)
+    Q_PROPERTY(QVariantList conversations READ conversations NOTIFY conversationsChanged)
+    Q_PROPERTY(int unreadMessageCount READ unreadMessageCount NOTIFY conversationsChanged)
+    Q_PROPERTY(QVariantList activeMessages READ activeMessages NOTIFY activeMessagesChanged)
+    Q_PROPERTY(QVariantMap activePeer READ activePeer NOTIFY activeConversationChanged)
+    Q_PROPERTY(QString activePeerId READ activePeerId NOTIFY activeConversationChanged)
+    Q_PROPERTY(QVariantMap activeContext READ activeContext NOTIFY activeContextChanged)
 
 public:
     explicit AppBackend(QObject *parent = nullptr);
@@ -52,6 +60,12 @@ public:
     QStringList sortOptions() const;
     bool remoteMode() const;
     QString serverAddress() const;
+    QVariantList conversations() const;
+    int unreadMessageCount() const;
+    QVariantList activeMessages() const;
+    QVariantMap activePeer() const;
+    QString activePeerId() const;
+    QVariantMap activeContext() const;
 
     bool setRemoteServer(const QString &serverAddress);
     Q_INVOKABLE QVariantMap testServerConnection(const QString &serverAddress);
@@ -113,6 +127,11 @@ public:
                                     const QString &newPassword,
                                     const QString &confirmPassword);
 
+    Q_INVOKABLE void refreshConversations();
+    Q_INVOKABLE bool openConversation(const QString &peerId, int productId);
+    Q_INVOKABLE void closeConversation();
+    Q_INVOKABLE bool sendMessage(const QString &recipientId, const QString &content);
+
 signals:
     void sessionChanged();
     void userChanged();
@@ -123,6 +142,10 @@ signals:
     void statsChanged();
     void message(bool success, const QString &text);
     void remoteModeChanged();
+    void conversationsChanged();
+    void activeMessagesChanged();
+    void activeConversationChanged();
+    void activeContextChanged();
 
 private:
     bool parsePrice(const QString &text, double *price, QString *error) const;
@@ -142,9 +165,23 @@ private:
                         bool *ok,
                         QString *message,
                         bool *authExpired = nullptr,
-                        int timeoutMs = -1);
+                        int timeoutMs = -1,
+                        bool allowRetry = true);
     bool remoteMutation(const QString &action, const QVariantMap &params);
     QVariantMap recoveryRpc(const QString &action, const QVariantMap &params);
+    void resetMessagingState();
+    void startMessagePolling();
+    void pollMessages();
+    void reloadConversations(bool showError);
+    bool reloadActiveMessages(bool showError);
+    void markConversationRead(const QString &peerId);
+    QVariantList fetchMessages(const QString &peerId,
+                               int afterId,
+                               QVariantMap *peer,
+                               QVariantMap *context,
+                               bool *ok,
+                               QString *message,
+                               bool *authExpired);
     bool appendImagePayload(QVariantMap &params,
                             const QString &imagePath,
                             QString *error) const;
@@ -155,6 +192,7 @@ private:
     ProductManager m_products;
     OrderManager m_orders;
     AdminManager m_admin;
+    MessageManager m_messages;
 
     bool m_remoteMode = false;
     QString m_serverAddress;
@@ -179,4 +217,13 @@ private:
     QVariantList m_allUsers;
     QVariantMap m_stats;
     QString m_adminKeyword;
+
+    QTimer m_messageTimer;
+    bool m_pollingMessages = false;
+    QVariantList m_conversations;
+    QVariantList m_activeMessages;
+    QVariantMap m_activePeer;
+    QVariantMap m_activeContext;
+    QString m_activePeerId;
+    int m_activeLastId = 0;
 };

@@ -5,6 +5,8 @@ import QtQuick.Layouts
 Dialog {
     id: dialog
 
+    signal chatRequested(string peerId, int productId)
+
     property var currentProduct: ({})
     property bool canBuy: currentProduct.status === 1
                            && !backend.isAdmin
@@ -231,6 +233,19 @@ Dialog {
                         font.pixelSize: 11
                         color: "#7b8c83"
                         wrapMode: Text.WordWrap
+                    }
+
+                    Button {
+                        text: "私信卖家"
+                        visible: !backend.isAdmin && !dialog.isOwn
+                        flat: true
+                        Layout.preferredWidth: 110
+                        Layout.preferredHeight: 40
+                        onClicked: {
+                            dialog.chatRequested(dialog.currentProduct.sellerId,
+                                                 dialog.currentProduct.id)
+                            dialog.close()
+                        }
                     }
 
                     Button {

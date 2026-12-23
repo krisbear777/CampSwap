@@ -2,6 +2,7 @@
 #include "passwordrecovery.h"
 #include "utils.h"
 
+#include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QHostInfo>
@@ -58,7 +59,12 @@ bool isStudentAction(const QString &action)
            || action == QStringLiteral("resubmitProduct")
            || action == QStringLiteral("createOrder")
            || action == QStringLiteral("completeOrder")
-           || action == QStringLiteral("cancelOrder");
+           || action == QStringLiteral("cancelOrder")
+           || action == QStringLiteral("sendMessage")
+           || action == QStringLiteral("conversations")
+           || action == QStringLiteral("messages")
+           || action == QStringLiteral("markConversationRead")
+           || action == QStringLiteral("setConversationContext");
 }
 
 bool parsePrice(const QString &text, double *price)
@@ -249,6 +255,11 @@ bool MarketServer::start(quint16 port, QString *error)
                         senderPort);
                 }
             });
+        } else {
+            qWarning().noquote()
+                << QStringLiteral("局域网自动发现不可用：无法监听 UDP %1（%2）")
+                       .arg(Utils::kDiscoveryPort)
+                       .arg(m_discoverySocket->errorString());
         }
     }
     return true;
@@ -511,6 +522,75 @@ QJsonObject MarketServer::dispatch(const QString &action,
             return failResponse(error);
         }
         return okResponse(QStringLiteral("订单已取消，商品恢复在售"));
+    }
+
+    if (action == QStringLiteral("sendMessage")) {
+        int messageId = 0;
+        QString error;
+        if (!m_messages.sendMessage(sessionId,
+                                    params.value(QStringLiteral("recipientId")).toString(),
+                                    params.value(QStringLiteral("content")).toString(),
+                                    params.value(QStringLiteral("clientId")).toString(),
+                                    &messageId,
+                                    &error)) {
+            return failResponse(error);
+        }
+        QJsonObject response = okResponse(QStringLiteral("消息已发送"));
+        response.insert(QStringLiteral("messageId"), messageId);
+        return response;
+    }
+
+    if (action == QStringLiteral("conversations")) {
+        QJsonObject response = okResponse();
+        response.insert(
+            QStringLiteral("items"),
+            QJsonArray::fromVariantList(m_messages.conversations(sessionId)));
+        return response;
+    }
+
+    if (action == QStringLiteral("messages")) {
+        const QString peerId =
+            params.value(QStringLiteral("peerId")).toString();
+        const QVariantMap peer = m_messages.peerInfo(sessionId, peerId);
+        if (peer.isEmpty())
+            return failResponse(QStringLiteral("用户不存在"));
+        QJsonObject response = okResponse();
+        response.insert(
+            QStringLiteral("items"),
+            QJsonArray::fromVariantList(m_messages.messages(
+                sessionId, peerId, params.value(QStringLiteral("afterId")).toInt(0))));
+        response.insert(QStringLiteral("peer"),
+                        QJsonObject::fromVariantMap(peer));
+        response.insert(
+            QStringLiteral("context"),
+            QJsonObject::fromVariantMap(
+                m_messages.conversationContext(sessionId, peerId)));
+        return response;
+    }
+
+    if (action == QStringLiteral("setConversationContext")) {
+        const QString peerId =
+            params.value(QStringLiteral("peerId")).toString();
+        const int productId =
+            params.value(QStringLiteral("productId")).toInt();
+        if (m_messages.peerInfo(sessionId, peerId).isEmpty())
+            return failResponse(QStringLiteral("用户不存在"));
+        if (!m_messages.setContext(sessionId, peerId, productId))
+            return failResponse(QStringLiteral("商品信息无效"));
+        QJsonObject response = okResponse();
+        response.insert(
+            QStringLiteral("context"),
+            QJsonObject::fromVariantMap(
+                m_messages.conversationContext(sessionId, peerId)));
+        return response;
+    }
+
+    if (action == QStringLiteral("markConversationRead")) {
+        const int updated = m_messages.markRead(
+            sessionId, params.value(QStringLiteral("peerId")).toString());
+        QJsonObject response = okResponse();
+        response.insert(QStringLiteral("updated"), updated);
+        return response;
     }
 
     if (action == QStringLiteral("adminData")) {

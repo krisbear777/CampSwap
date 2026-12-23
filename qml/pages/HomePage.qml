@@ -6,6 +6,8 @@ import CampSwap
 Item {
     id: page
 
+    signal chatRequested(string peerId, int productId)
+
     property var categoryModel: {
         var list = ["全部分类"]
         var cats = backend.categories
@@ -172,5 +174,6 @@ Item {
 
     ProductDetailDialog {
         id: detailDialog
+        onChatRequested: (peerId, productId) => page.chatRequested(peerId, productId)
     }
 }

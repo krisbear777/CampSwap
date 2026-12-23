@@ -14,12 +14,14 @@
 #include <QJsonParseError>
 #include <QLocale>
 #include <QNetworkInterface>
+#include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QSettings>
 #include <QTimer>
 #include <QUdpSocket>
 #include <QUrl>
+#include <QUuid>
 #include <QVariant>
 
 namespace {
@@ -76,6 +78,14 @@ QString imageFileNameFromPath(const QString &path)
 AppBackend::AppBackend(QObject *parent)
     : QObject(parent)
 {
+    // The backend only talks to LAN servers; system proxies (Clash/campus proxy)
+    // would intercept plain HTTP requests and answer 403/access denied.
+    QNetworkProxy::setApplicationProxy(QNetworkProxy(QNetworkProxy::NoProxy));
+    m_network.setProxy(QNetworkProxy(QNetworkProxy::NoProxy));
+
+    m_messageTimer.setInterval(1500);
+    connect(&m_messageTimer, &QTimer::timeout, this, &AppBackend::pollMessages);
+
     QSettings settings;
     const QString saved =
         settings.value(QStringLiteral("network/serverAddress")).toString();
@@ -174,6 +184,39 @@ QString AppBackend::serverAddress() const
     return m_serverAddress;
 }
 
+QVariantList AppBackend::conversations() const
+{
+    return m_conversations;
+}
+
+int AppBackend::unreadMessageCount() const
+{
+    int total = 0;
+    for (const QVariant &item : m_conversations)
+        total += item.toMap().value(QStringLiteral("unread")).toInt();
+    return total;
+}
+
+QVariantList AppBackend::activeMessages() const
+{
+    return m_activeMessages;
+}
+
+QVariantMap AppBackend::activePeer() const
+{
+    return m_activePeer;
+}
+
+QString AppBackend::activePeerId() const
+{
+    return m_activePeerId;
+}
+
+QVariantMap AppBackend::activeContext() const
+{
+    return m_activeContext;
+}
+
 bool AppBackend::setRemoteServer(const QString &serverAddress)
 {
     QString error;
@@ -252,7 +295,9 @@ QVariantMap AppBackend::testServerConnection(const QString &serverAddress)
 QVariantMap AppBackend::discoverServers()
 {
     QUdpSocket socket;
-    if (!socket.bind(QHostAddress::AnyIPv4, 0, QUdpSocket::ShareAddress)) {
+    if (!socket.bind(QHostAddress::AnyIPv4,
+                     0,
+                     QUdpSocket::ShareAddress | QUdpSocket::ReuseAddressHint)) {
         return {{QStringLiteral("ok"), false},
                 {QStringLiteral("message"),
                  QStringLiteral("无法搜索局域网服务端：%1")
@@ -268,7 +313,8 @@ QVariantMap AppBackend::discoverServers()
         const auto flags = iface.flags();
         if (!(flags & QNetworkInterface::IsUp)
             || !(flags & QNetworkInterface::IsRunning)
-            || (flags & QNetworkInterface::IsLoopBack)) {
+            || (flags & QNetworkInterface::IsLoopBack)
+            || !(flags & QNetworkInterface::CanBroadcast)) {
             continue;
         }
         const QList<QNetworkAddressEntry> entries = iface.addressEntries();
@@ -284,8 +330,6 @@ QVariantMap AppBackend::discoverServers()
         if (!uniqueTargets.contains(target))
             uniqueTargets.append(target);
     }
-    for (const QHostAddress &target : uniqueTargets)
-        socket.writeDatagram(probe, target, Utils::kDiscoveryPort);
 
     struct DiscoveredServer
     {
@@ -356,14 +400,36 @@ QVariantMap AppBackend::discoverServers()
             }
         }
     });
+
+    auto sendProbes = [&]() {
+        bool delivered = false;
+        for (const QHostAddress &target : uniqueTargets) {
+            if (socket.writeDatagram(probe, target, Utils::kDiscoveryPort) >= 0)
+                delivered = true;
+        }
+        return delivered;
+    };
+
+    if (!sendProbes()) {
+        return {{QStringLiteral("ok"), false},
+                {QStringLiteral("message"),
+                 QStringLiteral("发送搜索广播失败：%1")
+                     .arg(socket.errorString())}};
+    }
+
+    QTimer resendTimer;
+    resendTimer.setInterval(400);
+    QObject::connect(&resendTimer, &QTimer::timeout, &loop, [&]() { sendProbes(); });
+    resendTimer.start();
+
     QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
-    timer.start(1500);
+    timer.start(2200);
     loop.exec();
 
     if (servers.isEmpty()) {
         return {{QStringLiteral("ok"), false},
                 {QStringLiteral("message"),
-                 QStringLiteral("未发现局域网服务端，请确认服务端已启动且防火墙放行 UDP %1")
+                 QStringLiteral("未发现局域网服务端，请确认服务端已启动、同一局域网且防火墙放行 UDP %1")
                      .arg(Utils::kDiscoveryPort)}};
     }
 
@@ -504,11 +570,14 @@ bool AppBackend::login(const QString &studentId, const QString &password)
         m_homePage = 1;
         m_adminKeyword.clear();
 
+        resetMessagingState();
         reloadHome();
         reloadMyProducts();
         reloadMyOrders();
         reloadAdmin();
         reloadStats();
+        reloadConversations(false);
+        startMessagePolling();
 
         emit userChanged();
         emit sessionChanged();
@@ -535,11 +604,14 @@ bool AppBackend::login(const QString &studentId, const QString &password)
     m_homePage = 1;
     m_adminKeyword.clear();
 
+    resetMessagingState();
     reloadHome();
     reloadMyProducts();
     reloadMyOrders();
     reloadAdmin();
     reloadStats();
+    reloadConversations(false);
+    startMessagePolling();
 
     emit userChanged();
     emit sessionChanged();
@@ -665,11 +737,23 @@ void AppBackend::clearSession()
     m_stats.clear();
     m_adminKeyword.clear();
 
+    m_messageTimer.stop();
+    m_activePeerId.clear();
+    m_activePeer.clear();
+    m_activeContext.clear();
+    m_activeMessages.clear();
+    m_conversations.clear();
+    m_activeLastId = 0;
+
     emit homeProductsChanged();
     emit myProductsChanged();
     emit myOrdersChanged();
     emit adminDataChanged();
     emit statsChanged();
+    emit conversationsChanged();
+    emit activeConversationChanged();
+    emit activeContextChanged();
+    emit activeMessagesChanged();
     emit userChanged();
     emit sessionChanged();
 }
@@ -1140,7 +1224,8 @@ QVariantMap AppBackend::rpcCall(const QString &action,
                                    bool *ok,
                                    QString *message,
                                    bool *authExpired,
-                                   int timeoutMs)
+                                   int timeoutMs,
+                                   bool allowRetry)
 {
     if (ok)
         *ok = false;
@@ -1150,7 +1235,12 @@ QVariantMap AppBackend::rpcCall(const QString &action,
     if (timeoutMs <= 0) {
         const bool upload = action == QStringLiteral("publishProduct")
                             || action == QStringLiteral("updateProduct");
-        timeoutMs = upload ? 60000 : 20000;
+        if (upload)
+            timeoutMs = 60000;
+        else if (action == QStringLiteral("sendMessage"))
+            timeoutMs = 10000;
+        else
+            timeoutMs = 20000;
     }
 
     const bool retryable =
@@ -1164,8 +1254,12 @@ QVariantMap AppBackend::rpcCall(const QString &action,
         || action == QStringLiteral("adminData")
         || action == QStringLiteral("adminUsers")
         || action == QStringLiteral("stats")
-        || action == QStringLiteral("passwordResetStatus");
-    const int attempts = retryable ? 2 : 1;
+        || action == QStringLiteral("passwordResetStatus")
+        || action == QStringLiteral("sendMessage")
+        || action == QStringLiteral("conversations")
+        || action == QStringLiteral("messages")
+        || action == QStringLiteral("markConversationRead");
+    const int attempts = (retryable && allowRetry) ? 2 : 1;
 
     QByteArray requestBody;
     {
@@ -1363,6 +1457,391 @@ QVariantList AppBackend::resolveRemoteImages(QVariantList products) const
         item = product;
     }
     return products;
+}
+
+void AppBackend::resetMessagingState()
+{
+    m_messageTimer.stop();
+    m_pollingMessages = false;
+    m_conversations.clear();
+    m_activeMessages.clear();
+    m_activePeer.clear();
+    m_activeContext.clear();
+    m_activePeerId.clear();
+    m_activeLastId = 0;
+    emit conversationsChanged();
+    emit activeMessagesChanged();
+    emit activeConversationChanged();
+    emit activeContextChanged();
+}
+
+void AppBackend::startMessagePolling()
+{
+    if (m_currentUserId.isEmpty() || isAdmin()) {
+        m_messageTimer.stop();
+        return;
+    }
+    m_messageTimer.start();
+}
+
+void AppBackend::pollMessages()
+{
+    if (m_pollingMessages || m_currentUserId.isEmpty() || isAdmin())
+        return;
+    m_pollingMessages = true;
+    if (!m_activePeerId.isEmpty()) {
+        reloadActiveMessages(false);
+        if (m_currentUserId.isEmpty()) {
+            m_pollingMessages = false;
+            return;
+        }
+    }
+    reloadConversations(false);
+    m_pollingMessages = false;
+}
+
+void AppBackend::refreshConversations()
+{
+    reloadConversations(true);
+}
+
+void AppBackend::reloadConversations(bool showError)
+{
+    if (m_currentUserId.isEmpty() || isAdmin()) {
+        if (!m_conversations.isEmpty()) {
+            m_conversations.clear();
+            emit conversationsChanged();
+        }
+        return;
+    }
+
+    QVariantList items;
+    if (m_remoteMode) {
+        bool ok = false;
+        QString messageText;
+        bool authExpired = false;
+        const QVariantMap response =
+            rpcCall(QStringLiteral("conversations"),
+                    {},
+                    &ok,
+                    &messageText,
+                    &authExpired,
+                    4000,
+                    false);
+        if (!ok) {
+            if (authExpired) {
+                m_token.clear();
+                clearSession();
+                return;
+            }
+            if (showError)
+                emit message(false,
+                             messageText.isEmpty()
+                                 ? QStringLiteral("加载私信列表失败")
+                                 : messageText);
+            return;
+        }
+        items = response.value(QStringLiteral("items")).toList();
+    } else {
+        items = m_messages.conversations(m_currentUserId);
+    }
+
+    if (items != m_conversations) {
+        m_conversations = items;
+        emit conversationsChanged();
+    }
+}
+
+QVariantList AppBackend::fetchMessages(const QString &peerId,
+                                       int afterId,
+                                       QVariantMap *peer,
+                                       QVariantMap *context,
+                                       bool *ok,
+                                       QString *message,
+                                       bool *authExpired)
+{
+    if (ok)
+        *ok = false;
+    if (authExpired)
+        *authExpired = false;
+
+    if (m_remoteMode) {
+        bool callOk = false;
+        QString messageText;
+        bool expired = false;
+        const QVariantMap response =
+            rpcCall(QStringLiteral("messages"),
+                    {{QStringLiteral("peerId"), peerId},
+                     {QStringLiteral("afterId"), afterId}},
+                    &callOk,
+                    &messageText,
+                    &expired,
+                    4000,
+                    false);
+        if (authExpired)
+            *authExpired = expired;
+        if (!callOk) {
+            if (message)
+                *message = messageText;
+            return {};
+        }
+        if (peer)
+            *peer = response.value(QStringLiteral("peer")).toMap();
+        if (context)
+            *context = response.value(QStringLiteral("context")).toMap();
+        if (ok)
+            *ok = true;
+        return response.value(QStringLiteral("items")).toList();
+    }
+
+    const QVariantMap info = m_messages.peerInfo(m_currentUserId, peerId);
+    if (info.isEmpty()) {
+        if (message)
+            *message = QStringLiteral("用户不存在");
+        return {};
+    }
+    if (peer)
+        *peer = info;
+    if (context)
+        *context = m_messages.conversationContext(m_currentUserId, peerId);
+    if (ok)
+        *ok = true;
+    return m_messages.messages(m_currentUserId, peerId, afterId);
+}
+
+bool AppBackend::openConversation(const QString &peerId, int productId)
+{
+    QString error;
+    if (!requireStudent(&error)) {
+        emit message(false, error);
+        return false;
+    }
+    const QString id = peerId.trimmed();
+    if (id.isEmpty()) {
+        emit message(false, QStringLiteral("请选择私信对象"));
+        return false;
+    }
+    if (id == m_currentUserId) {
+        emit message(false, QStringLiteral("不能给自己发送私信"));
+        return false;
+    }
+
+    if (productId > 0) {
+        if (m_remoteMode) {
+            bool contextOk = false;
+            QString contextMessage;
+            bool contextExpired = false;
+            rpcCall(QStringLiteral("setConversationContext"),
+                    {{QStringLiteral("peerId"), id},
+                     {QStringLiteral("productId"), productId}},
+                    &contextOk,
+                    &contextMessage,
+                    &contextExpired,
+                    4000,
+                    false);
+            if (!contextOk && contextExpired) {
+                m_token.clear();
+                clearSession();
+                return false;
+            }
+        } else {
+            m_messages.setContext(m_currentUserId, id, productId);
+        }
+    }
+
+    QVariantMap peer;
+    QVariantMap context;
+    bool ok = false;
+    QString messageText;
+    bool authExpired = false;
+    const QVariantList items =
+        fetchMessages(id, 0, &peer, &context, &ok, &messageText, &authExpired);
+    if (!ok) {
+        if (authExpired) {
+            m_token.clear();
+            clearSession();
+            return false;
+        }
+        emit message(false,
+                     messageText.isEmpty() ? QStringLiteral("加载消息失败")
+                                           : messageText);
+        return false;
+    }
+
+    m_activePeerId = id;
+    m_activePeer = peer;
+    m_activeContext = context;
+    m_activeMessages = items;
+    m_activeLastId = items.isEmpty()
+                         ? 0
+                         : items.last().toMap().value(QStringLiteral("id")).toInt();
+    emit activeConversationChanged();
+    emit activeContextChanged();
+    emit activeMessagesChanged();
+
+    markConversationRead(id);
+    reloadConversations(false);
+    return true;
+}
+
+void AppBackend::closeConversation()
+{
+    if (m_activePeerId.isEmpty() && m_activeMessages.isEmpty() && m_activePeer.isEmpty()
+        && m_activeContext.isEmpty())
+        return;
+    m_activePeerId.clear();
+    m_activePeer.clear();
+    m_activeContext.clear();
+    m_activeMessages.clear();
+    m_activeLastId = 0;
+    emit activeConversationChanged();
+    emit activeContextChanged();
+    emit activeMessagesChanged();
+}
+
+bool AppBackend::reloadActiveMessages(bool showError)
+{
+    if (m_activePeerId.isEmpty())
+        return true;
+    const QString peerId = m_activePeerId;
+    QVariantMap peer;
+    QVariantMap context;
+    bool ok = false;
+    QString messageText;
+    bool authExpired = false;
+    const QVariantList items =
+        fetchMessages(peerId, m_activeLastId, &peer, &context, &ok, &messageText,
+                      &authExpired);
+    if (!ok) {
+        if (authExpired) {
+            m_token.clear();
+            clearSession();
+            return false;
+        }
+        if (showError)
+            emit message(false,
+                         messageText.isEmpty() ? QStringLiteral("加载消息失败")
+                                               : messageText);
+        return false;
+    }
+    if (m_activePeerId != peerId)
+        return true;
+
+    if (context != m_activeContext) {
+        m_activeContext = context;
+        emit activeContextChanged();
+    }
+
+    if (items.isEmpty())
+        return true;
+
+    bool hasIncomingUnread = false;
+    QVariantList merged = m_activeMessages;
+    for (const QVariant &item : items) {
+        const QVariantMap map = item.toMap();
+        const int id = map.value(QStringLiteral("id")).toInt();
+        if (id > m_activeLastId)
+            m_activeLastId = id;
+        if (!map.value(QStringLiteral("isMine")).toBool()
+            && !map.value(QStringLiteral("read")).toBool()) {
+            hasIncomingUnread = true;
+        }
+        merged.append(map);
+    }
+    m_activeMessages = merged;
+    emit activeMessagesChanged();
+
+    if (hasIncomingUnread)
+        markConversationRead(peerId);
+    return true;
+}
+
+void AppBackend::markConversationRead(const QString &peerId)
+{
+    if (peerId.isEmpty() || m_currentUserId.isEmpty())
+        return;
+    if (m_remoteMode) {
+        bool ok = false;
+        QString messageText;
+        bool authExpired = false;
+        rpcCall(QStringLiteral("markConversationRead"),
+                {{QStringLiteral("peerId"), peerId}},
+                &ok,
+                &messageText,
+                &authExpired,
+                4000,
+                false);
+        if (!ok && authExpired) {
+            m_token.clear();
+            clearSession();
+        }
+        return;
+    }
+    m_messages.markRead(m_currentUserId, peerId);
+}
+
+bool AppBackend::sendMessage(const QString &recipientId, const QString &content)
+{
+    QString error;
+    if (!requireStudent(&error)) {
+        emit message(false, error);
+        return false;
+    }
+    const QString peerId = recipientId.trimmed();
+    if (peerId.isEmpty()) {
+        emit message(false, QStringLiteral("请选择私信对象"));
+        return false;
+    }
+    const QString text = content.trimmed();
+    if (text.isEmpty()) {
+        emit message(false, QStringLiteral("请输入消息内容"));
+        return false;
+    }
+    if (text.size() > 2000) {
+        emit message(false, QStringLiteral("消息内容不能超过 2000 个字符"));
+        return false;
+    }
+
+    const QString clientId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    if (m_remoteMode) {
+        bool ok = false;
+        QString messageText;
+        bool authExpired = false;
+        rpcCall(QStringLiteral("sendMessage"),
+                {{QStringLiteral("recipientId"), peerId},
+                 {QStringLiteral("content"), text},
+                 {QStringLiteral("clientId"), clientId}},
+                &ok,
+                &messageText,
+                &authExpired);
+        if (!ok) {
+            if (authExpired) {
+                m_token.clear();
+                clearSession();
+                return false;
+            }
+            emit message(false,
+                         messageText.isEmpty() ? QStringLiteral("消息发送失败")
+                                               : messageText);
+            return false;
+        }
+    } else {
+        int messageId = 0;
+        if (!m_messages.sendMessage(m_currentUserId,
+                                    peerId,
+                                    text,
+                                    clientId,
+                                    &messageId,
+                                    &error)) {
+            emit message(false, error);
+            return false;
+        }
+    }
+
+    if (m_activePeerId == peerId)
+        reloadActiveMessages(false);
+    reloadConversations(false);
+    return true;
 }
 
 bool AppBackend::parsePrice(const QString &text, double *price, QString *error) const

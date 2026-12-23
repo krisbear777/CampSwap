@@ -132,10 +132,42 @@ bool Database::createSchema(QString *error)
             "FOREIGN KEY(buyer_id) REFERENCES users(student_id),"
             "FOREIGN KEY(seller_id) REFERENCES users(student_id)"
             ")"),
+        QStringLiteral(
+            "CREATE TABLE IF NOT EXISTS conversation_contexts ("
+            "user_a TEXT NOT NULL,"
+            "user_b TEXT NOT NULL,"
+            "product_id INTEGER NOT NULL,"
+            "updated_at INTEGER NOT NULL DEFAULT 0,"
+            "PRIMARY KEY(user_a, user_b),"
+            "FOREIGN KEY(user_a) REFERENCES users(student_id) ON DELETE CASCADE,"
+            "FOREIGN KEY(user_b) REFERENCES users(student_id) ON DELETE CASCADE,"
+            "FOREIGN KEY(product_id) REFERENCES products(id) ON DELETE CASCADE"
+            ")"),
+        QStringLiteral(
+            "CREATE TABLE IF NOT EXISTS messages ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            "sender_id TEXT NOT NULL,"
+            "receiver_id TEXT NOT NULL,"
+            "content TEXT NOT NULL,"
+            "client_id TEXT NOT NULL DEFAULT '',"
+            "created_at INTEGER NOT NULL DEFAULT 0,"
+            "read_at INTEGER NOT NULL DEFAULT 0,"
+            "FOREIGN KEY(sender_id) REFERENCES users(student_id) ON DELETE CASCADE,"
+            "FOREIGN KEY(receiver_id) REFERENCES users(student_id) ON DELETE CASCADE"
+            ")"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_products_status ON products(status)"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_products_seller ON products(seller_id)"),
         QStringLiteral("CREATE INDEX IF NOT EXISTS idx_orders_buyer ON orders(buyer_id)"),
-        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_orders_seller ON orders(seller_id)")
+        QStringLiteral("CREATE INDEX IF NOT EXISTS idx_orders_seller ON orders(seller_id)"),
+        QStringLiteral(
+            "CREATE INDEX IF NOT EXISTS idx_messages_sender ON messages(sender_id, receiver_id, id)"),
+        QStringLiteral(
+            "CREATE INDEX IF NOT EXISTS idx_messages_receiver ON messages(receiver_id, sender_id, id)"),
+        QStringLiteral(
+            "CREATE INDEX IF NOT EXISTS idx_messages_receiver_read ON messages(receiver_id, read_at)"),
+        QStringLiteral(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_client ON messages(sender_id, client_id) "
+            "WHERE client_id <> ''")
     };
 
     for (const QString &statement : statements) {

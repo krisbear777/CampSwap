@@ -1,5 +1,6 @@
 #include "ordermanager.h"
 #include "database.h"
+#include "messagemanager.h"
 #include "models.h"
 #include "utils.h"
 
@@ -76,6 +77,7 @@ bool OrderManager::createOrder(int productId, const QString &buyerId, QString *e
             *error = QStringLiteral("订单创建失败，请稍后重试");
         return false;
     }
+    MessageManager().setContext(buyerId, sellerId, productId);
     return true;
 }
 

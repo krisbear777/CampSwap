@@ -7,8 +7,10 @@ Item {
     property int currentIndex: 0
 
     function navigate(index) {
-        if (index === 5 && !backend.isAdmin)
+        if (index === 6 && !backend.isAdmin)
             return
+        if (currentIndex === 4 && index !== 4)
+            backend.closeConversation()
         currentIndex = index
         if (index === 0)
             backend.refreshHome()
@@ -16,14 +18,27 @@ Item {
             backend.refreshMyProducts()
         else if (index === 3)
             backend.refreshMyOrders()
-        else if (index === 5)
+        else if (index === 4)
+            backend.refreshConversations()
+        else if (index === 6)
             backend.refreshAdmin()
+    }
+
+    function openChat(peerId, productId) {
+        if (backend.isAdmin || !peerId)
+            return
+        if (currentIndex !== 4)
+            currentIndex = 4
+        backend.openConversation(peerId, productId || 0)
     }
 
     component NavButton: Button {
         property int pageIndex: 0
         property string label: ""
-        text: label
+        property int badge: 0
+        text: badge > 0
+              ? label + (badge > 99 ? " (99+)" : " (" + badge + ")")
+              : label
         checkable: true
         checked: mainPage.currentIndex === pageIndex
         flat: true
@@ -104,9 +119,15 @@ Item {
                     label: "我的订单"
                     visible: !backend.isAdmin
                 }
-                NavButton { pageIndex: 4; label: "个人中心" }
                 NavButton {
-                    pageIndex: 5
+                    pageIndex: 4
+                    label: "私信"
+                    badge: backend.unreadMessageCount
+                    visible: !backend.isAdmin
+                }
+                NavButton { pageIndex: 5; label: "个人中心" }
+                NavButton {
+                    pageIndex: 6
                     label: "管理后台"
                     visible: backend.isAdmin
                 }
@@ -182,14 +203,19 @@ Item {
             Layout.fillHeight: true
             currentIndex: mainPage.currentIndex
 
-            HomePage { }
+            HomePage {
+                onChatRequested: (peerId, productId) => mainPage.openChat(peerId, productId)
+            }
             PublishPage {
                 onPublished: mainPage.navigate(2)
             }
             MyProductsPage {
                 onNavigateRequested: mainPage.navigate(index)
             }
-            OrdersPage { }
+            OrdersPage {
+                onChatRequested: (peerId, productId) => mainPage.openChat(peerId, productId)
+            }
+            MessagesPage { }
             ProfilePage { }
             AdminPage { }
         }

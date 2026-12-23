@@ -19,6 +19,7 @@ qt_add_executable(appCampSwap
     include/authmanager.h
     include/database.h
     include/marketserver.h
+    include/messagemanager.h
     include/models.h
     include/ordermanager.h
     include/passwordrecovery.h
@@ -30,6 +31,7 @@ qt_add_executable(appCampSwap
     src/authmanager.cpp
     src/database.cpp
     src/marketserver.cpp
+    src/messagemanager.cpp
     src/ordermanager.cpp
     src/passwordrecovery.cpp
     src/productmanager.cpp
@@ -46,6 +48,7 @@ qt_add_qml_module(appCampSwap
         qml/pages/HomePage.qml
         qml/pages/LoginPage.qml
         qml/pages/MainPage.qml
+        qml/pages/MessagesPage.qml
         qml/pages/MyProductsPage.qml
         qml/pages/OrdersPage.qml
         qml/pages/ProfilePage.qml
